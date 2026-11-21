@@ -1953,7 +1953,7 @@ function findNearbySegment(feature, ignoreSegmentWithoutStreetname, ignoreSegmen
         }
 
         // Leave loop if segmentCandidate's address had never been entered
-        if (!segmentCandidate.hasOwnProperty('primaryStreetId')) {
+        if (!segmentCandidate.hasOwnProperty('primaryStreetId') || (segmentCandidate.primaryStreetId === null)) {
             continue;
         }
 
