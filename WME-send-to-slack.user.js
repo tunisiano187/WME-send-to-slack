@@ -203,7 +203,7 @@ async function init() {
             log("Unable to load the SideBar Tab...")
         });
     //Loading translations
-    localization().then(() =>{
+    await localization().then(() =>{
         if(window.location.href.indexOf("segment") > -1 || window.location.href.indexOf("editSuggestions") > -1) {
             addLockIcons();
             addClosureIcons();
