@@ -27,7 +27,7 @@
 // @contributionURL https://ko-fi.com/tunisiano
 // @grant           none
 // ==/UserScript==
-/* global W OpenLayers $ I18n WazeWrap*/
+/* global OpenLayers $ I18n WazeWrap*/
 
 // Change Log
 const _WHATS_NEW_LIST = Object.freeze({ // New in this version
@@ -202,18 +202,52 @@ async function init() {
             WazeWrap.Alerts.error(SCRIPT_NAME, "Unable to load the SideBar Tab...")
             log("Unable to load the SideBar Tab...")
         });
-    //Loading translations
-    await localization().then(() =>{
-        if(window.location.href.indexOf("segment") > -1 || window.location.href.indexOf("editSuggestions") > -1) {
+    try {
+        // Wait until translations are fully loaded before initializing UI elements
+        await localization();
+
+        const urlParams = new URLSearchParams(window.location.search);
+        let sdkSelection = null;
+
+        try {
+            sdkSelection = wmeSDK_STS.Editing.getSelection();
+        } catch {
+            // Ignore unsupported selection types during startup
+        }
+
+        const hasSegmentSelection =
+            urlParams.has('segments') ||
+            (sdkSelection?.objectType === 'segment' && sdkSelection.ids.length > 0);
+
+        const hasVenueSelection =
+            urlParams.has('venues') ||
+            (sdkSelection?.objectType === 'venue' && sdkSelection.ids.length > 0);
+
+        const hasEditSuggestion =
+            urlParams.has('editSuggestions') ||
+            Boolean(getEditSuggestionPanel());
+
+        if (hasSegmentSelection || hasVenueSelection) {
             addLockIcons();
+        }
+
+        if (hasSegmentSelection) {
             addClosureIcons();
-            if (getEditSuggestionPanel()) {
-                addValidationIcon();
-            }
+        }
+
+        if (hasEditSuggestion) {
+            addValidationIcon();
+        }
+
+        if (hasSegmentSelection || hasVenueSelection || hasEditSuggestion) {
             Loadactions();
         }
-        LoadTab()
-    })
+
+        LoadTab();
+    } catch (error) {
+        console.error(`${SCRIPT_NAME}: Failed to load translations:`, error);
+    }
+
     wmeStsTo !== null ? autoLockClick():undefined; //Check if it's a PL open
 
     /**Check for changes in the edit-panel.  
@@ -414,52 +448,85 @@ async function localization () {
 }
 
 /**
- * Get the `cityID` from the `DataModelObject.attributes` from a Segment or a Venue with the associated `StreetID` of the {@link W.DataModelObject}.  
- * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
- * @param {W.DataModelObject} selection `DataModelObject` selection.
- * @param {string} Type Asks for a `segment` or `venue` type. //Previously only accepting("segment"|"venue")
- * @see DataModelObject SDK class.
+ * Retrieves a valid, non-empty `cityId` for a segment or venue,
+ * falling back to the nearest nearby segment if none is assigned.
+ *
+ * @param {object} selection - The WME SDK `Segment` or `Venue` object.
+ * @param {'segment'|'venue'} [type] - Optional feature type (`'segment'` or `'venue'`).
+ * @returns {number} The resolved city ID, or `0` if none is found.
  */
-function getCityID(selection, Type) {//TODO: SDK
-    var StreetID = 0;
-    if(Type != "segment")
-    {
-        StreetID = selection.attributes?.streetID;
-    }
-    else {
-        if (selection.hasOwnProperty('primaryStreetId')) {
-            StreetID = selection.primaryStreetId;               // selection fetched using SDK
-        } else {
-            StreetID = selection.attributes.primaryStreetID;    // selection fetched using W.Model
-        }
-    }
-    if (!StreetID) {
-        // lookup closest segment for (primary)StreetID
-        let closeSegment = findNearbySegment(selection, true, true)
-        StreetID = closeSegment.getAttribute('primaryStreetID');
-    }
-    if(StreetID) {
-        return wmeSDK_STS.DataModel.Streets.getById({streetId: StreetID})?.cityId
-    } else {
+function getCityId(selection, type) {
+    if (!selection) {
         return 0;
     }
+
+    // 1. Try reading the cityId directly from the segment or venue
+    let cityId = getDirectCityId(selection, type);
+
+    // 2. If missing or empty ("No City"), fall back to the nearest segment
+    if (!isValidCity(cityId)) {
+        const closeSegment = findNearbySegment(selection, true, true);
+        cityId = getDirectCityId(closeSegment, 'segment');
+    }
+
+    return isValidCity(cityId) ? cityId : 0;
 }
 
 /**
- * Gets the `City name` from `City ID`.  
- * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
- * @param {number} CityId `City ID` or `0`
+ * Reads the raw `cityId` directly from a WME SDK segment or venue without applying a nearby-segment fallback.
+ *
+ * @param {object} item - The WME SDK `Segment` or `Venue` object.
+ * @param {'segment'|'venue'} [type] - Optional feature type (`'segment'` or `'venue'`).
+ * @returns {number} The resolved `cityId`, or `0` if none is directly assigned.
  */
-function getCity(CityId) {
-    /**@type {string} */
-    let cityName;
-    if (CityId > 0) {
-        cityName = wmeSDK_STS.DataModel.Cities.getById({cityId: CityId})?.name;
+function getDirectCityId(item, type) {
+    if (!item) {
+        return 0;
     }
-    if (!cityName) {
-        cityName = $('span.full-address').text().split(",")[0];
+
+    if (type === 'venue' && item.id) {
+        const address = wmeSDK_STS.DataModel.Venues.getAddress({ venueId: String(item.id) });
+        if (address?.city?.id) {
+            return address.city.id;
+        }
+        const streetId = address?.street?.id;
+        return streetId ? (wmeSDK_STS.DataModel.Streets.getById({ streetId })?.cityId ?? 0) : 0;
     }
-    return cityName;
+
+    const streetId = item.primaryStreetId;
+    return streetId ? (wmeSDK_STS.DataModel.Streets.getById({ streetId })?.cityId ?? 0) : 0;
+}
+
+/**
+ * Checks whether a `cityId` belongs to a valid, non-empty city with a populated name.
+ *
+ * @param {number} cityId - The WME city ID to validate.
+ * @returns {boolean} `true` if the city exists, is not marked `isEmpty`, and has a non-empty name; otherwise `false`.
+ */
+function isValidCity(cityId) {
+    if (!cityId) {
+        return false;
+    }
+    const city = wmeSDK_STS.DataModel.Cities.getById({ cityId });
+    return Boolean(city && !city.isEmpty && city.name?.trim());
+}
+
+/**
+ * Retrieves the city name for a given WME SDK feature, automatically falling back
+ * to the nearest nearby segment if no city is directly assigned.
+ *
+ * @param {object} selection - The WME SDK `Segment` or `Venue` object (or any feature with geometry/bbox).
+ * @param {'segment'|'venue'} [type] - Optional feature type (`'segment'` or `'venue'`).
+ * @returns {string} The resolved city name, or an empty string `""` if none is found.
+ */
+function getCityName(selection, type) {
+    const cityId = getCityId(selection, type);
+
+    if (cityId > 0) {
+        return wmeSDK_STS.DataModel.Cities.getById({ cityId })?.name ?? '';
+    }
+
+    return '';
 }
 
 /**
@@ -477,18 +544,18 @@ function getCountry(CityId) {
         return $('span.full-address').text().split(",")[$('span.full-address').text().split(",").length-1];
     }
 }
+
 /**
  * Gets the `State` name with the `CityID`.  
  * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
  * @param {number} CityId `City ID` or `0`
  */
 function getState(CityId) {
-    let StateID;
+    let StateId;
     let State;
-    if(wmeSDK_STS.DataModel.Cities.getById({cityId:CityId}))
+    if(wmeSDK_STS.DataModel.Cities.getById({ cityId: CityId }))
     {
-        StateID = W.model.cities.getObjectById(CityId).attributes.stateID;//WMESDK NOT SUPPORTED... FEATURE REQUEST OPENED.
-        //State = W.model.states.getObjectById(StateID).attributes.name;
+        StateId = wmeSDK_STS.DataModel.Cities.getById({ cityId: CityId }).stateId;
         State = wmeSDK_STS.DataModel.States.getTopState()?.name ?? null // Not sure if this works as previously, if so, no StateID it's required.
         if(State===null)
         {
@@ -502,6 +569,7 @@ function getState(CityId) {
         return false;
     }
 }
+
 /** Asks for a reason while constructing a request until a reason is entered or prompt is cancelled.
  * Till version `2024.10.20.01` being called from {@link construct()}
  * @returns {string} Reason
@@ -623,8 +691,8 @@ function construct(iconAction) {
                 details = 'Cancelled';
             }
         } else if (iconAction === "Validation") {//VALIDATION for Suggestions...
-            const suggestionId = getEditSuggestionID();
-            details = getEditSuggestionAttributeByID(suggestionId, 'description');
+            const suggestionId = getEditSuggestionId();
+            details = getEditSuggestionAttribute(suggestionId, 'description');
         }
         if (details !== 'Cancelled') {//Formatting some text to send...
             telegramDetails = "*" + translationsInfo[4][0] + " :* " + details; //"Informations"
@@ -886,33 +954,41 @@ function Loadactions() {
 }
 
 /**
- * Recommended Lock. Gets the previously defined by the community lock level for the segment `roadType`.  
- * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
- * @param {W.DataModelObject} selection 
- * @param {number} current Always it's `-5` (for some reason...)
- * @returns {number} `ShouldBeLockedAt` as stated in the `RoadType` segment.
+ * Returns the recommended community lock level for a segment's `roadType` based on the configured country settings.
+ *
+ * @param {object} selection - The WME SDK `Segment` object.
+ * @param {number} current - The current minimum lock level baseline (typically `-5`).
+ * @returns {number} The highest recommended lock level, or `current` if none applies.
  */
-function getShouldLockedAt(selection, current){
-    /**@type {number} */
-    var ShouldBeLockedAt = current;
-    //var max_level = 0;
-    //var seg_rank = 0;
-    var WMESTSCountry = countryDB[localStorage.getItem('WMESTSCountry')]
-    var CountryLockLevel = [];//TODO: Positional 0 empty???
-    CountryLockLevel[1] = WMESTSCountry.str_lvl;
-    CountryLockLevel[2] = WMESTSCountry.pri_lvl;
-    CountryLockLevel[3] = WMESTSCountry.fwy_lvl;
-    CountryLockLevel[4] = WMESTSCountry.rmp_lvl;
-    CountryLockLevel[6] = WMESTSCountry.maj_lvl;
-    CountryLockLevel[7] = WMESTSCountry.min_lvl;
-    var RoadType = selection.attributes.roadType;
-    if(CountryLockLevel[RoadType]) {
-        if(CountryLockLevel[RoadType]>ShouldBeLockedAt) {
-            ShouldBeLockedAt = CountryLockLevel[RoadType];
-        }
+function getShouldLockedAt(selection, current) {
+    const roadType = selection?.roadType;
+    if (typeof roadType !== 'number') {
+        return current;
     }
-    return ShouldBeLockedAt;
+
+    const countryCode = localStorage.getItem('WMESTSCountry');
+    const countryConfig = countryCode ? countryDB?.[countryCode] : null;
+    if (!countryConfig) {
+        return current;
+    }
+
+    // Map WME roadType IDs to their configured community lock levels
+    const lockLevelByRoadType = {
+        1: countryConfig.str_lvl, // Street
+        2: countryConfig.pri_lvl, // Primary Street
+        3: countryConfig.fwy_lvl, // Freeway
+        4: countryConfig.rmp_lvl, // Ramp
+        6: countryConfig.maj_lvl, // Major Highway
+        7: countryConfig.min_lvl  // Minor Highway
+    };
+
+    const recommendedLock = lockLevelByRoadType[roadType];
+
+    return typeof recommendedLock === 'number'
+        ? Math.max(current, recommendedLock)
+        : current;
 }
+
 /**
  * Update the language in the Browser's database. Nothing related to localization.  
  * This loads the options for selecting different channels (for countries which have two language channels) in the settings menu.
@@ -1061,11 +1137,25 @@ function log(message, thisscript = SCRIPT_NAME + '(' + SCRIPT_VERSION + ')') { /
 }
 
 /**
- * Create the permalink for the object or objects crafted request.  
- * Till version `2024.10.20.01` being called from {@link construct()}. Also calls for {@link getShouldLockedAt()}, {@link getCityID()}, {@link getCountry()} and {@link getCity()}
- * TODO: Make better doc. for this f(x)
- * @param {("Downlock"|"Lock"|"Validation"|"Closure"|"Open"|"AcceptUR"|"RejectUR")} iconaction WMESTS Action
- * @returns {any[]}
+ * Builds the WME permalink and extracts location, feature, and lock metadata
+ * for the currently selected feature(s) or active issue/request.
+ *
+ * Calls {@link getShouldLockedAt}, {@link getCityId}, {@link getCityName},
+ * {@link getCountry}, {@link getState}, and {@link getFeatureByPermalink}.
+ *
+ * @param {'Downlock'|'Lock'|'Validation'|'Closure'|'Open'|'AcceptUR'|'RejectUR'|'AcceptPUR'|'RejectPUR'|'AcceptMP'|'RejectMP'|'AcceptMS'|'RejectMS'} iconaction - The triggered WMESTS action identifier.
+ * @returns {[
+ *   PL: string,
+ *   type: string,
+ *   count: number,
+ *   featureType: string|string[],
+ *   requiredRank: number,
+ *   cityName: string,
+ *   countryName: string,
+ *   shouldBeLockedAt: number,
+ *   stateName: string
+ * ]} Tuple containing the permalink URL and resolved metadata:
+ *   `[PL, type, count, featureType, requiredRank, cityName, countryName, shouldBeLockedAt, stateName]`.
  */
 function getPermalinkCleaned(iconaction) {
     /**@type {string}*/
@@ -1106,72 +1196,114 @@ function getPermalinkCleaned(iconaction) {
     const currentLocation = (new OpenLayers.LonLat(mapCenter.x, mapCenter.y)).toString().replace(',', '&');
 
     if (!["RejectUR", "AcceptUR", "RejectPUR", "AcceptPUR", "RejectMP", "AcceptMP", "RejectMS", "AcceptMS"].includes(iconaction)) {
-        $.each(W.selectionManager.getSelectedWMEFeatures(), function (indx, section) {
-            const data = section._wmeObject;//TODO: ADD WMESDK
-            if (data.type === "venue") {
-                selectionType = "&venues=";
-                featureType = data.attributes.categories;
-            }
-            if (selectedIndex !== "") {
-                selectedIndex = selectedIndex + ",";
-            }
-            selectedIndex = selectedIndex + data.attributes.id;
+        let sdkSelection = null;
 
-            if (data.type === "camera") {
-                selectionType = "&cameras=";
-                featureType = "camera";
-                featureTypeName = translationsInfo[24][0]
+        try {
+            sdkSelection = wmeSDK_STS.Editing.getSelection();
+        } catch (error) {
+            // getSelection() throws a WMEError for unsupported selection types (e.g., external Google Places)
+            console.warn("Unsupported selection type in Editing.getSelection():", error);
+        }
 
-            } else if (data.type === "bigJunction") {
-                selectionType = "&bigJunctions=";
-                featureType = "JB";
-                featureTypeName = translationsInfo[25][0]
+        const selectedIds = [];
 
-            } else if (data.type === "mapComment") {
-                selectionType = "&mapComments=";
-                featureType = "map comment";
-                featureTypeName = translationsInfo[26][0]
+        if (sdkSelection && sdkSelection.ids.length > 0) {
+            const objectType = sdkSelection.objectType;
 
-            } else if (data.type === "railroadCrossing") {
-                selectionType = "&railroadCrossings=";
-                featureType = "Railroad Crossing";
-                featureTypeName = translationsInfo[27][0]
+            for (const id of sdkSelection.ids) {
+                let data = null;
 
-            } else if (data.type === "restrictedDrivingArea") {
-                selectionType = "&restrictedDrivingAreas=";
-                featureType = "Restricted Area";
-                featureTypeName = translationsInfo[37][0];
+                switch (objectType) {
+                    case "venue":
+                        data = wmeSDK_STS.DataModel.Venues.getById({ venueId: id });
+                        selectionType = "&venues=";
+                        featureType = data?.categories;
+                        break;
 
-            } else if (data.type === 'segment') {
-                selectionType = "&segments=";
-                featureType = "segment";
-                featureTypeName = translationsInfo[28][0];
-                shouldBeLockedAt = getShouldLockedAt(data, shouldBeLockedAt);
-            } else {
-                log("unknown data type");
+                    case "camera":
+                        // Cameras may be exposed via PermanentHazards or directly by ID depending on SDK version
+                        data = wmeSDK_STS.DataModel.PermanentHazards?.getById?.({ permanentHazardId: id }) ?? { id };
+                        selectionType = "&cameras=";
+                        featureType = "camera";
+                        featureTypeName = translationsInfo[24][0];
+                        break;
+
+                    case "bigJunction":
+                        data = wmeSDK_STS.DataModel.BigJunctions.getById({ bigJunctionId: id });
+                        selectionType = "&bigJunctions=";
+                        featureType = "JB";
+                        featureTypeName = translationsInfo[25][0];
+                        break;
+
+                    case "mapComment":
+                        data = wmeSDK_STS.DataModel.MapComments.getById({ mapCommentId: id });
+                        selectionType = "&mapComments=";
+                        featureType = "map comment";
+                        featureTypeName = translationsInfo[26][0];
+                        break;
+
+                    case "railroadCrossing":
+                    case "permanentHazard":
+                        data = wmeSDK_STS.DataModel.PermanentHazards.getById({ permanentHazardId: id });
+                        selectionType = "&railroadCrossings=";
+                        featureType = "Railroad Crossing";
+                        featureTypeName = translationsInfo[27][0];
+                        break;
+
+                    case "restrictedDrivingArea":
+                        data = wmeSDK_STS.DataModel.RestrictedDrivingAreas.getById({ restrictedDrivingAreaId: id });
+                        selectionType = "&restrictedDrivingAreas=";
+                        featureType = "Restricted Area";
+                        featureTypeName = translationsInfo[37][0];
+                        break;
+
+                    case "segment":
+                        data = wmeSDK_STS.DataModel.Segments.getById({ segmentId: id });
+                        selectionType = "&segments=";
+                        featureType = "segment";
+                        featureTypeName = translationsInfo[28][0];
+                        if (data) {
+                            shouldBeLockedAt = getShouldLockedAt(data, shouldBeLockedAt);
+                        }
+                        break;
+
+                    default:
+                        log(`unknown data type: ${objectType}`);
+                        continue;
+                }
+
+                if (!data) {
+                    continue;
+                }
+
+                selectedIds.push(data.id ?? id);
+                count++;
+
+                if (data.lockRank !== null && data.lockRank !== undefined && data.lockRank > requiredRank) {
+                    requiredRank = data.lockRank;
+                } else if (data.rank !== undefined && data.rank > requiredRank) {
+                    requiredRank = data.rank;
+                }
+
+                const cityId = getCityId(data, objectType);
+                cityName = getCityName(data, objectType);
+                countryName = getCountry(cityId);
+                stateName = getState(cityId);
+
+                log(`State Name : ${stateName}`);
+                if (stateName === false) {
+                    stateName = "";
+                    log(`State Name : emptied ${stateName}`);
+                }
             }
-            count++;
-            if (data.attributes.lockRank !== null && data.attributes.lockRank > requiredRank) {
-                requiredRank = data.attributes.lockRank;
-            } else if (data.attributes.rank > requiredRank) {
-                requiredRank = data.attributes.rank;
-            }
-            const cityId = getCityID(data, featureType);
-            cityName = getCity(cityId);
-            if (cityName == null) {
-                cityName = "";
-            }
-            countryName = getCountry(cityId);
-            stateName = getState(cityId);
-            log("State Name : " + stateName);
-            if (stateName === false) {
-                stateName = "";
-                log("State Name : emptyied" + stateName);
-            }
-        });
+        }
+
+        if (selectedIds.length > 0) {
+            selectedIndex = selectedIndex ? `${selectedIndex},${selectedIds.join(",")}` : selectedIds.join(",");
+        }
+
         if (shouldBeLockedAt === -5) {
             shouldBeLockedAt = NaN;
-
         }
     } else {
         if (["RejectUR", "AcceptUR"].includes(iconaction)) {
@@ -1179,16 +1311,25 @@ function getPermalinkCleaned(iconaction) {
             featureTypeName = translationsInfo[47][0];
             selectedFeature = getFeatureByPermalink('mapUpdateRequest');
         } else if (["RejectPUR", "AcceptPUR"].includes(iconaction)) {
-            let venueId;
             selectionType = "&venueUpdateRequest=";
             featureTypeName = translationsInfo[51][0];
-            const allObjects = Object.assign({}, W.model.venues.objects);
-            Object.keys(allObjects).forEach((v) => {
-                if (allObjects[v].selected) {
-                    venueId = v;
-                } 
-            });
-            selectedFeature = allObjects[venueId];
+
+            const purWindowText = document.querySelector('#ISSUE_WINDOW_PLACE_UPDATE_REQUEST')?.innerText || "";
+            const purVenues = wmeSDK_STS.DataModel.Venues.getAll().filter(
+                (v) => v.venueUpdateRequests?.length > 0
+            );
+
+            // 1. Primary match: Match the venue name displayed in the open PUR window
+            selectedFeature = purVenues.find(
+                (v) => v.name && purWindowText.includes(v.name)
+            );
+
+            // 2. Backup match (e.g., for newly proposed nameless places): Match by the reporter's username
+            if (!selectedFeature) {
+                selectedFeature = purVenues.find((v) =>
+                    v.venueUpdateRequests.some((pur) => pur.createdBy && purWindowText.includes(pur.createdBy))
+                );
+            }
         } else if (["RejectMP", "AcceptMP"].includes(iconaction)) {
             selectionType = "&mapProblem=";
             featureTypeName = translationsInfo[54][0];
@@ -1198,16 +1339,25 @@ function getPermalinkCleaned(iconaction) {
             featureTypeName = translationsInfo[57][0];
             selectedFeature = getFeatureByPermalink('editSuggestions');
         }
-        selectedFeatureIds = (selectedFeature.hasOwnProperty('id')) ? selectedFeature.id : selectedFeature.attributes.id;
-        countryName = wmeSDK_STS.DataModel.Countries.getTopCountry()?.name
-        stateName = wmeSDK_STS.DataModel.States.getTopState()?.name
-        const closeSegment = findNearbySegment(selectedFeature, true, true);
-        cityName = getCityNameOfSegment(closeSegment);
-        if (selectedFeature.attributes?.lockRank !== null && selectedFeature.attributes?.lockRank > requiredRank) {
-            requiredRank = selectedFeature.attributes.lockRank;
+
+        if (selectedFeature) {
+            selectedFeatureIds = selectedFeature.id;
+            countryName = wmeSDK_STS.DataModel.Countries.getTopCountry()?.name ?? "";
+            stateName = wmeSDK_STS.DataModel.States.getTopState()?.name ?? "";
+
+            cityName = getCityName(selectedFeature);
+
+            if (typeof selectedFeature.lockRank === 'number' && selectedFeature.lockRank > requiredRank) {
+                requiredRank = selectedFeature.lockRank;
+            }
+
+            selectedIndex = selectedFeatureIds;
+        } else {
+            log(`No matching feature found for action: ${iconaction}`);
         }
-        selectedIndex = selectedFeatureIds;
+
     }
+
     const PL = text + currentLocation + "&zoomLevel=" + wmeSDK_STS.Map.getZoomLevel() + selectionType + selectedIndex;
     /**Feature Type Name to send. TODO: check what happens when multiple selections...
      * @type {string} */
@@ -1371,29 +1521,89 @@ function sendToDiscord(params, first, fallback) {
       })
 };
 /**
-* Create the {@link DOWNLOCK_ICON} and {@link RE_LOCK_ICON} into the `lock-edit-view` class.
-*/
+ * Appends the {@link DOWNLOCK_ICON} and {@link RE_LOCK_ICON} directly after the `.lock-edit-view` element.
+ *
+ * @returns {void}
+ */
 function addLockIcons() {
-    $('.lock-edit-view').after('<div id="WMESTSlock">' + DOWNLOCK_ICON + '&nbsp;' + RE_LOCK_ICON + '</div>');
-    $(".Lock").attr("title", translationsInfo[40][0]);
-    $(".Downlock").attr("title", translationsInfo[41][0]);
-    log('Lock icons added');
-    return;
-}
-/**
-* Create the {@link CLOSURE_ICON} and {@link OPEN_ICON} into the `closures-list` class.
-*/
-function addClosureIcons() {
-    $('.closures-list').before('<div id="WMESTSclosures">' + CLOSURE_ICON + '&nbsp;' + OPEN_ICON + '</div>');
-    $('.closures-list').height("auto");
-    if(wmeSDK_STS.DataModel.RoadClosures.getAll().length == 0) {
-        $('.closures-list').height("auto");
+    const target = document.querySelector('.lock-edit-view');
+
+    // Abort early if the target DOM element does not exist
+    if (!target) {
+        return;
     }
-    $(".Closure").attr("title", translationsInfo[42][0]);
-    $(".Open").attr("title", translationsInfo[43][0]);
-    log('Closure icons added');
-    return;
+
+    try {
+        // Insert the icon container right after the target element
+        target.insertAdjacentHTML('afterend', `<div id="WMESTSlock">${DOWNLOCK_ICON}&nbsp;${RE_LOCK_ICON}</div>`);
+
+        // Scope queries strictly to the newly created container
+        const container = document.getElementById('WMESTSlock');
+        if (!container) {
+            throw new Error('Failed to retrieve the newly inserted #WMESTSlock container.');
+        }
+
+        // Set localized tooltips (will throw an error if translationsInfo is missing or incomplete)
+        container.querySelectorAll('.Lock').forEach(el => {
+            el.title = translationsInfo[40][0];
+        });
+
+        container.querySelectorAll('.Downlock').forEach(el => {
+            el.title = translationsInfo[41][0];
+        });
+
+        // Log success only if all previous steps completed without errors
+        log('Lock icons added');
+    } catch (error) {
+        console.error('Error in addLockIcons:', error);
+    }
 }
+
+/**
+ * Prepends the {@link CLOSURE_ICON} and {@link OPEN_ICON} directly before the `.closures-list` element.
+ *
+ * @returns {void}
+ */
+function addClosureIcons() {
+    const target = document.querySelector('.closures-list');
+
+    // Abort early if the target DOM element does not exist
+    if (!target) {
+        return;
+    }
+
+    try {
+        // Insert the icon container right before the target element
+        target.insertAdjacentHTML('beforebegin', `<div id="WMESTSclosures">${CLOSURE_ICON}&nbsp;${OPEN_ICON}</div>`);
+
+        // Reset height to auto
+        target.style.height = 'auto';
+        // if (wmeSDK_STS.DataModel.RoadClosures.getAll().length === 0) {
+        //     target.style.height = 'auto';
+        // }
+
+        // Scope queries strictly to the newly created container
+        const container = document.getElementById('WMESTSclosures');
+        if (!container) {
+            throw new Error('Failed to retrieve the newly inserted #WMESTSclosures container.');
+        }
+
+        // Set localized tooltips (will throw an error if translationsInfo is missing or incomplete)
+        container.querySelectorAll('.Closure').forEach(el => {
+            el.title = translationsInfo[42][0];
+        });
+
+        container.querySelectorAll('.Open').forEach(el => {
+            el.title = translationsInfo[43][0];
+        });
+
+        // Log success only if all previous steps completed without errors
+        log('Closure icons added');
+    } catch (error) {
+        console.error('Error in addClosureIcons:', error);
+    }
+}
+
 /**
  * Create the {@link VALIDATION_ICON} into the suggestion panel.  
  * Till version `2024.10.20.01` being called from {@link init()}. 
@@ -1638,100 +1848,38 @@ function getEditSuggestionPanel() {
 }
 
 /**
- * Returns the edit suggestion ID or null
- * @returns {string}
+ * Extracts the edit suggestion ID from the currently open edit suggestion panel.
+ *
+ * @returns {string|null} The edit suggestion ID, or `null` if the panel or ID is not found.
  */
- function getEditSuggestionID() {
-    const container = getEditSuggestionPanel();
-    const header = container.querySelector('[class^="subHeader"]');
-    let suggestionID = null;
-    if (header.childElementCount >= 2) {
-        suggestionID = header.childNodes[1].textContent.replace('ID: ', '');
-    }
-    return suggestionID;
-}
-
-/**
- * Returns the edit suggestion of a given suggestion ID or null
- * @param {string} suggestionID
- * @returns {object}
- */
-function getEditSuggestionByID(suggestionID) {
-    const suggestionsArray = W.selectionManager.model.editSuggestions.getObjectArray();//Missing WME SDK. Request
-    const suggestion = suggestionsArray.filter(s => {
-        return s.getAttribute('id') == suggestionID;
-    });
-    if (suggestion) {
-        return suggestion[0];
-    } else {
+function getEditSuggestionId() {
+    const header = getEditSuggestionPanel()?.querySelector('[class^="subHeader"]');
+    if (!header?.textContent) {
         return null;
     }
+
+    // Match "ID: <value>" directly from textContent to avoid brittle childNodes index assumptions
+    const match = header.textContent.match(/ID:\s*(\S+)/);
+    return match ? match[1] : null;
 }
 
 /**
- * Returns an edit suggestion attribute of a given suggestion ID or null
- * @param {string} suggestionID
- * @param {string} attributeKey
- * @returns {string}
+ * Retrieves a specific property value from an EditSuggestion by its ID.
+ *
+ * @param {string} suggestionId - The ID of the edit suggestion.
+ * @param {string} attributeKey - The property name to read from the EditSuggestion object.
+ * @returns {*} The property value, or `null` if the suggestion or property does not exist.
  */
-function getEditSuggestionAttributeByID(suggestionID, attributeKey) {
-    let attributeValue = null;
-    const suggestionsArray = W.selectionManager.model.editSuggestions.getObjectArray();//Missing WME SDK. Request
-    const suggestion = suggestionsArray.filter(s => {
-        return s.getAttribute('id') == suggestionID;
-    })[0];
-    if (suggestion) {
-        attributeValue = suggestion.getAttribute(attributeKey);
+function getEditSuggestionAttribute(suggestionId, attributeKey) {
+    if (!suggestionId || !attributeKey) {
+        return null;
     }
-    return attributeValue;
+
+    const suggestion = wmeSDK_STS.DataModel.EditSuggestions.getById({ editSuggestionId: suggestionId });
+ 
+    return suggestion?.[attributeKey] ?? null;
 }
 
-/**
- * Returns the segment ids of all affected segments of a given suggestion by ID
- * @param {string} suggestionID
- * @returns {array}
- */
-function getSegmentIDsBySuggestionID(suggestionID) {
-    const suggestionsArray = W.selectionManager.model.editSuggestions.getObjectArray();//Missing WME SDK. Request
-    const suggestion = suggestionsArray.filter(s => {
-        return s.getAttribute('id') == suggestionID;
-    })[0];
-    let segments = [];
-    suggestion.attributes.suggestions.forEach((s) => {
-        s.entityEdits.forEach((e) => {
-            segments.push(Number(e.objectId));
-        });
-    });
-    return segments;
-}
-
-/**
- * Returns an array with removed duplicate entries
- * @param {array} array
- * @returns {array}
-*/
-function uniquifyArray(array) {
-    const uniqueArray = [...new Set(array)];
-    return uniqueArray;
-}
-
-/**
- * Get Cityname, Statename and Countryname from segmentID
- * @param {number} segmentID
- * @returns {object}
- */
-function getLocationBySegmentID(segmentID) {
-    let cityName = "";
-    let stateName = "";
-    let countryName = "";
-    let segmentAddress = wmeSDK_STS.DataModel.Segments.getAddress({segmentId : segmentID});
-    if ((segmentAddress) && (!segmentAddress.isEmpty)) {
-        cityName = (!segmentAddress.city.isEmpty) ? segmentAddress.city.name : "";
-        stateName = (!segmentAddress.state.isEmpty) ? segmentAddress.state.name : "";
-        countryName = (!segmentAddress.country.isEmpty) ? segmentAddress.country.name : "";
-    }
-    return {cityName, stateName, countryName};
-}
 log("Load")
 // Script starts here... Inits SDK and Checks for WME Readiness (happens only once when the wme-initialized, wme-logged-in, and wme-map-data-loaded had been dispatched).
 try{
@@ -1902,84 +2050,84 @@ function createNodeFromHTML(htmlString) {
 }
 
 /**
- * Find a segment near to a given point.
- * For efficiency reason function will not always find absolute nearest segment
- * @param {Array<number>} coordinates                // Point [x, y] to find the segment nearby
- * @param {boolean} ignoreSegmentWithoutStreetname   // true: ignore segments with missing streetname
- * @param {boolean} ignoreSegmentWithoutCityname     // true: ignore segments with missing cityname
- * @returns {object} | undefined
+ * Finds the nearest road segment to a given feature based on its geometry or bounding box.
+ *
+ * @param {object} feature - The WME SDK feature object (must contain `geometry` or `bbox`).
+ * @param {boolean} ignoreSegmentWithoutStreetname - If `true`, ignores segments without a valid street name.
+ * @param {boolean} ignoreSegmentWithoutCityname - If `true`, ignores segments without a valid city name.
+ * @returns {object|undefined} The nearest matching segment object, or `undefined` if none is found.
  */
 function findNearbySegment(feature, ignoreSegmentWithoutStreetname, ignoreSegmentWithoutCityname) {
-    let featureLocation = [];
-    if (feature.geometry?.hasOwnProperty('coordinates')) {
-        featureLocation = turf.point([feature.geometry.coordinates[0], feature.geometry.coordinates[1]]);
-    } else if (feature.hasOwnProperty('bbox')) {
-        featureLocation = turf.point([feature.bbox[0], feature.bbox[1]]);
-    } else if (feature.type === "venue") {
-        feature = wmeSDK_STS.DataModel.Venues.getById({ venueId: feature.attributes.id });
-
-        if (feature.geometry.type === "Point") {
-            featureLocation = turf.point([feature.geometry.coordinates[0], feature.geometry.coordinates[1]]);
-        } else {
-            // feature.geometry.type === "Polygon"
-            featureLocation = turf.point([feature.geometry.coordinates[0][0][0], feature.geometry.coordinates[0][0][1]]);
-        }
+    if (!feature) {
+        return;
     }
-    let SegmentsOnScreen = wmeSDK_STS.DataModel.Segments.getAll();
-    let minDistance = Infinity;
-    let nearbySegment;
-    // Check if SegmentsOnScreen is empty
-    if (SegmentsOnScreen.length === 0) {
-        const zoomLevel = wmeSDK_STS.Map.getZoomLevel();
-        if (zoomLevel < 14) {
-            WazeWrap.Alerts.error(SCRIPT_NAME, 'Zoom level is to low. Automatically zooming in.\nRepeat your request');
+
+    let featureLocation;
+
+    // Determine the reference point for any GeoJSON geometry (Point, LineString, Polygon, MultiPolygon)
+    if (feature.geometry?.coordinates) {
+        featureLocation = feature.geometry.type === 'Point'
+            ? turf.point(feature.geometry.coordinates)
+            : turf.centroid(feature.geometry);
+    } else if (Array.isArray(feature.bbox) && feature.bbox.length >= 4) {
+        // Calculate the geometric center of the bounding box [minLon, minLat, maxLon, maxLat]
+        featureLocation = turf.centroid(turf.bboxPolygon(feature.bbox));
+    }
+
+    if (!featureLocation) {
+        console.warn('findNearbySegment: Could not determine location for feature', feature);
+        return;
+    }
+
+    const segmentsOnScreen = wmeSDK_STS.DataModel.Segments.getAll();
+
+    // Ensure segments are loaded in the current viewport
+    if (segmentsOnScreen.length === 0) {
+        if (wmeSDK_STS.Map.getZoomLevel() < 14) {
+            WazeWrap.Alerts.error(SCRIPT_NAME, 'Zoom level is too low. Automatically zooming in.\nRepeat your request');
             wmeSDK_STS.Map.setZoomLevel({ zoomLevel: 14 });
         }
         return;
     }
 
-    for (var s in SegmentsOnScreen) {
-//        if (!SegmentsOnScreen.hasOwnProperty(s))
-//            continue;
-        let segmentCandidate = SegmentsOnScreen[s];
-        let segmentType = segmentCandidate.roadType;
+    const ignoredRoadTypes = new Set([
+        5,  // WALKING_TRAIL
+        10, // PEDESTRIAN_BOARDWALK
+        16, // STAIRWAY
+        18, // RAILROAD
+        19  // RUNWAY_TAXIWAY
+    ]);
 
-        if (segmentType === 5 ||  //  5 WALKING_TRAIL
-            segmentType === 10 || // 10 PEDESTRIAN_BOARDWALK
-            segmentType === 16 || // 16 STAIRWAY
-            segmentType === 18 || // 18 RAILROAD
-            segmentType === 19) {  // 19 RUNWAY_TAXIWAY
+    let minDistance = Infinity;
+    let nearbySegment;
+
+    for (const segmentCandidate of segmentsOnScreen) {
+        if (ignoredRoadTypes.has(segmentCandidate.roadType) || !segmentCandidate.primaryStreetId) {
             continue;
         }
 
-        // Leave loop if segmentCandidate's address had never been entered
-        if (!segmentCandidate.hasOwnProperty('primaryStreetId') || (segmentCandidate.primaryStreetId === null)) {
+        const street = wmeSDK_STS.DataModel.Streets.getById({ streetId: segmentCandidate.primaryStreetId });
+        if (!street) {
             continue;
         }
 
-        if (ignoreSegmentWithoutStreetname) {
-            let streetName = wmeSDK_STS.DataModel.Streets.getById({streetId: segmentCandidate.primaryStreetId})?.name;
-            if (streetName === null || streetName == "") // segment without streetname
-                continue;
-        }
-        if (ignoreSegmentWithoutCityname) {
-            let cityId = wmeSDK_STS.DataModel.Streets.getById({streetId: segmentCandidate.primaryStreetId})?.cityId;
-            let cityName = (cityId !== null) ? wmeSDK_STS.DataModel.Cities.getById({ cityId: cityId }).name : null;
-            if (cityName === null || cityName == "") // segment without streetname
-                continue;
+        if (ignoreSegmentWithoutStreetname && (street.isEmpty || !street.name?.trim())) {
+            continue;
         }
 
-        const x = segmentCandidate.geometry.coordinates[0][0];
-        const y = segmentCandidate.geometry.coordinates[0][1];
-        const candidateLocation = turf.point([x, y]);
-        const options = {units: 'meters'};
-        const distanceToSegment = turf.distance(featureLocation, candidateLocation, options); // Returns meters
+        if (ignoreSegmentWithoutCityname && !isValidCity(street.cityId)) {
+            continue;
+        }
+
+        const segmentLine = turf.lineString(segmentCandidate.geometry.coordinates);
+        const distanceToSegment = turf.pointToLineDistance(featureLocation, segmentLine, { units: 'meters' });
 
         if (distanceToSegment < minDistance) {
             minDistance = distanceToSegment;
             nearbySegment = segmentCandidate;
         }
     }
+
     return nearbySegment;
 }
 
@@ -2005,15 +2153,6 @@ function getFeatureByPermalink(featureType) {
     //const idType = featureType + 'Id';
     const selectedFeature = model.getById({ [datatype]: selectedFeatureId });
     return selectedFeature;
-}
-
-function getCityNameOfSegment(segment) {
-    if (segment !== undefined) {
-        cityName = getCity(getCityID(segment, "segment"));
-    } else {
-        cityName = "";
-    }
-    return cityName;
 }
 
 function getDatamodelOfFeature(feature) {
