@@ -27,7 +27,7 @@
 // @contributionURL https://ko-fi.com/tunisiano
 // @grant           none
 // ==/UserScript==
-/* global OpenLayers $ I18n WazeWrap*/
+/* global $ I18n WazeWrap*/
 
 // Change Log
 const _WHATS_NEW_LIST = Object.freeze({ // New in this version
@@ -451,11 +451,11 @@ async function localization () {
  * Retrieves a valid, non-empty `cityId` for a segment or venue,
  * falling back to the nearest nearby segment if none is assigned.
  *
- * @param {object} selection - The WME SDK `Segment` or `Venue` object.
+ * @param {object | null} [selection] - The WME SDK `Segment` or `Venue` object.
  * @param {'segment'|'venue'} [type] - Optional feature type (`'segment'` or `'venue'`).
  * @returns {number} The resolved city ID, or `0` if none is found.
  */
-function getCityId(selection, type) {
+function getCityId(selection, type = selection?.objectType) {
     if (!selection) {
         return 0;
     }
@@ -512,16 +512,12 @@ function isValidCity(cityId) {
 }
 
 /**
- * Retrieves the city name for a given WME SDK feature, automatically falling back
- * to the nearest nearby segment if no city is directly assigned.
+ * Retrieves the city name for a given WME city ID.
  *
- * @param {object} selection - The WME SDK `Segment` or `Venue` object (or any feature with geometry/bbox).
- * @param {'segment'|'venue'} [type] - Optional feature type (`'segment'` or `'venue'`).
- * @returns {string} The resolved city name, or an empty string `""` if none is found.
+ * @param {number} cityId - The WME city ID.
+ * @returns {string} The resolved city name, or an empty string `""` if none is found or `cityId <= 0`.
  */
-function getCityName(selection, type) {
-    const cityId = getCityId(selection, type);
-
+function getCityName(cityId) {
     if (cityId > 0) {
         return wmeSDK_STS.DataModel.Cities.getById({ cityId })?.name ?? '';
     }
@@ -530,44 +526,39 @@ function getCityName(selection, type) {
 }
 
 /**
- * Get Country name from City ID.  
- * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
- * @param {number} CityId `City ID` or `0`
- * @returns {string}
+ * Retrieves the country name for a given WME city ID.
+ *
+ * @param {number} cityId - The WME city ID.
+ * @returns {string} The resolved country name, or an empty string `""` if not found or `cityId <= 0`.
  */
-function getCountry(CityId) {
-    if(CityId>0) {
-        let CountryID = wmeSDK_STS.DataModel.Cities.getById({cityId:CityId})?.countryId
-        return wmeSDK_STS.DataModel.Countries.getById({countryId: CountryID})?.name
+function getCountryName(cityId) {
+    if (cityId > 0) {
+        const countryId = wmeSDK_STS.DataModel.Cities.getById({ cityId })?.countryId;
+        if (!countryId) {
+            return '';
+        }
+        return wmeSDK_STS.DataModel.Countries.getById({ countryId })?.name ?? '';
     }
-    else {
-        return $('span.full-address').text().split(",")[$('span.full-address').text().split(",").length-1];
-    }
+
+    return '';
 }
 
 /**
- * Gets the `State` name with the `CityID`.  
- * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
- * @param {number} CityId `City ID` or `0`
+ * Retrieves the state name for a given WME city ID.
+ *
+ * @param {number} cityId - The WME city ID.
+ * @returns {string} The resolved state name, or an empty string `""` if not found or `cityId <= 0`.
  */
-function getState(CityId) {
-    let StateId;
-    let State;
-    if(wmeSDK_STS.DataModel.Cities.getById({ cityId: CityId }))
-    {
-        StateId = wmeSDK_STS.DataModel.Cities.getById({ cityId: CityId }).stateId;
-        State = wmeSDK_STS.DataModel.States.getTopState()?.name ?? null // Not sure if this works as previously, if so, no StateID it's required.
-        if(State===null)
-        {
-            return false;
+function getStateName(cityId) {
+    if (cityId > 0) {
+        const stateId = wmeSDK_STS.DataModel.Cities.getById({ cityId })?.stateId;
+        if (!stateId) {
+            return '';
         }
-        else
-        {
-            return State;
-        }
-    } else {
-        return false;
+        return wmeSDK_STS.DataModel.States.getById({ stateId })?.name ?? '';
     }
+
+    return '';
 }
 
 /** Asks for a reason while constructing a request until a reason is entered or prompt is cancelled.
@@ -1141,7 +1132,7 @@ function log(message, thisscript = SCRIPT_NAME + '(' + SCRIPT_VERSION + ')') { /
  * for the currently selected feature(s) or active issue/request.
  *
  * Calls {@link getShouldLockedAt}, {@link getCityId}, {@link getCityName},
- * {@link getCountry}, {@link getState}, and {@link getFeatureByPermalink}.
+ * {@link getCountryName}, {@link getStateName}, and {@link getFeatureByPermalink}.
  *
  * @param {'Downlock'|'Lock'|'Validation'|'Closure'|'Open'|'AcceptUR'|'RejectUR'|'AcceptPUR'|'RejectPUR'|'AcceptMP'|'RejectMP'|'AcceptMS'|'RejectMS'} iconaction - The triggered WMESTS action identifier.
  * @returns {[
@@ -1191,9 +1182,8 @@ function getPermalinkCleaned(iconaction) {
     let requiredRank = 0;
     let shouldBeLockedAt = -5;
 
-    const center = wmeSDK_STS.Map.getMapCenter();
-    const mapCenter = new OpenLayers.Geometry.Point(center.lon, center.lat);
-    const currentLocation = (new OpenLayers.LonLat(mapCenter.x, mapCenter.y)).toString().replace(',', '&');
+    const { lon, lat } = wmeSDK_STS.Map.getMapCenter();
+    const currentLocation = `lon=${lon}&lat=${lat}`;
 
     if (!["RejectUR", "AcceptUR", "RejectPUR", "AcceptPUR", "RejectMP", "AcceptMP", "RejectMS", "AcceptMS"].includes(iconaction)) {
         let sdkSelection = null;
@@ -1286,9 +1276,9 @@ function getPermalinkCleaned(iconaction) {
                 }
 
                 const cityId = getCityId(data, objectType);
-                cityName = getCityName(data, objectType);
-                countryName = getCountry(cityId);
-                stateName = getState(cityId);
+                cityName = getCityName(cityId);
+                countryName = getCountryName(cityId);
+                stateName = getStateName(cityId);
 
                 log(`State Name : ${stateName}`);
                 if (stateName === false) {
@@ -1342,10 +1332,11 @@ function getPermalinkCleaned(iconaction) {
 
         if (selectedFeature) {
             selectedFeatureIds = selectedFeature.id;
-            countryName = wmeSDK_STS.DataModel.Countries.getTopCountry()?.name ?? "";
-            stateName = wmeSDK_STS.DataModel.States.getTopState()?.name ?? "";
+            let cityId = getCityId(selectedFeature, selectedFeature.objectType);
+            countryName = getCountryName(cityId);
+            stateName = getStateName(cityId);
 
-            cityName = getCityName(selectedFeature);
+            cityName = getCityName(cityId);
 
             if (typeof selectedFeature.lockRank === 'number' && selectedFeature.lockRank > requiredRank) {
                 requiredRank = selectedFeature.lockRank;
