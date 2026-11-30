@@ -343,7 +343,7 @@ function autoLockClick (times){
     times ??= 1 // Starting counter
     if(document.getElementById('lockRank-0') === null && times <= 10) {
         if (times === 10 || document.querySelector('.lock-edit-view > wz-rich-tooltip:nth-child(2) > wz-tooltip:nth-child(1) > wz-tooltip-source:nth-child(1) > wz-tooltip-target:nth-child(1) > wz-checkable-chip:nth-child(1)').hasAttribute("disabled")) {
-            WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permisions or Unable to Load Tab.")
+            WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permissions or Unable to Load Tab.")
             return;
         }
         times++
@@ -358,7 +358,7 @@ function autoLockClick (times){
        log("Click on " + wmeLockLvl);
        //document.querySelector("#segment-edit-general > form > div.lock-edit")
        if (!$(wmeLockLvl).length) {
-        WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permisions.")
+        WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permissions.")
         return;
        }
        $(wmeLockLvl).trigger("click");
@@ -1391,7 +1391,7 @@ function versionCheck() {
     if (localStorage.getItem('WMESTSVersion') === SCRIPT_VERSION && 'WMESTSVersion' in localStorage) {
         // Do nothing
     } else if ('WMESTSVersion' in localStorage) {
-        if(!WazeWrap.Interface) {
+        if (!WazeWrap.Interface) {
             setTimeout(versionCheck, 1000);
             log("WazeWrap not ready, waiting");
             return;
@@ -2042,6 +2042,12 @@ _timeouts = {
     isDomElementReady: {},
 }
 
+/**
+ * Converts a trimmed HTML string into a single DOM node.
+ *
+ * @param {string} htmlString - The raw HTML markup string to parse.
+ * @returns {ChildNode | null} The first resulting DOM node, or `null` if the string is empty or contains no valid nodes.
+ */
 function createNodeFromHTML(htmlString) {
   var div = document.createElement('div');
   div.innerHTML = htmlString.trim();
@@ -2131,6 +2137,13 @@ function findNearbySegment(feature, ignoreSegmentWithoutStreetname, ignoreSegmen
     return nearbySegment;
 }
 
+/**
+ * Parses a WME permalink URL and extracts its query parameters into a key-value map.
+ *
+ * @param {string} permalink - The full WME permalink URL to parse.
+ * @returns {Record<string, string>} An object mapping decoded query parameter names to their values.
+ * @throws {TypeError} If the provided `permalink` is not a valid URL.
+ */
 function parsePermaLink(permalink) {
     let params = new URL(permalink).searchParams.toString().split("&").reduce((previous, current) => {
         const [key, value] = current.split("=");
@@ -2141,6 +2154,13 @@ function parsePermaLink(permalink) {
     return params;
 }
 
+/**
+ * Retrieves the currently selected WME feature object from the SDK DataModel
+ * based on the active map permalink.
+ *
+ * @param {'mapUpdateRequest' | 'venueUpdateRequest' | 'mapProblem' | 'editSuggestions'} featureType - The type of the feature to retrieve.
+ * @returns {Object | undefined} The matching feature entity from the WME SDK DataModel, or `undefined` if not found.
+ */
 function getFeatureByPermalink(featureType) {
     const pl = wmeSDK_STS.Map.getPermalink();
     let selectedFeatureId;
@@ -2155,6 +2175,13 @@ function getFeatureByPermalink(featureType) {
     return selectedFeature;
 }
 
+/**
+ * Resolves the WME SDK DataModel repository and its corresponding ID property name
+ * for a given feature type.
+ *
+ * @param {'mapUpdateRequest' | 'venueUpdateRequest' | 'mapProblem' | 'editSuggestions'} feature - The internal identifier of the feature type.
+ * @returns {[Object, string] | undefined} A tuple containing `[DataModelRepository, idKeyName]`, or `undefined` if the feature type is unsupported.
+ */
 function getDatamodelOfFeature(feature) {
     const MAP_FEATURE_TO_MODEL = {
         'mapUpdateRequest': [ wmeSDK_STS.DataModel.MapUpdateRequests, 'mapUpdateRequestId' ],
