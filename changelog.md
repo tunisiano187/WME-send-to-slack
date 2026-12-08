@@ -10,9 +10,13 @@ Toutes les versions et modifications du script WME Send to Slack.
 
 Adding Yemen
 
+## [2026.08.13.01] - 2026-08-13
+
+Update webhook for South Africa
+
 ## [2024.11.27.01] - 2024-11-27
 
-2024-11-27
+Fixed missing update request icons (breaking change in WME v2.261)
 
 ## [2024.11.23.01] - 2024-11-23
 

@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.08.13.01
+// @version         2026.12.08.01
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
@@ -68,7 +68,8 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2024.10.20.01': 'Important changes, nothing visible. Thanks for using the script. *Native WME Script API Migration *Constants *Some deletions *Auto Lock Fixed *Advice Info added.',
     '2024.11.23.01': '<br />*JSDoc Implemented.<br />*Fixes some error noticed by //@ts-check<br />*Fixing missing validation icon on startup with suggestion panel open<br />*WME SDK Added🥳🎉🎈<br />*Fixes to satisfy checks<br />*Final Fix for AutoLock<br />*Add some icon titles with translations<br />*Some Error messages were added.<br />*AutoLock enchacements..<br />*Adding Update Requests(UR) icons and actions🎈🥳',
     '2024.11.27.01': 'Fixed missing update request icons (breaking change in WME v2.261)',
-    '2026.08.13.01': 'Update webhook for South Africa'
+    '2026.08.13.01': 'Update webhook for South Africa',
+    '2026.12.08.01': 'New: the country of the request is now compared with the configured country (warning before sending), with an optional automatic switch of the destination. Fixes #33 and #165.'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
@@ -118,7 +119,11 @@ const WMESTS_CONFIGS_HTML = `<label class="control-label" id="country-tag-sts"><
 <label class="control-label" id="state-tag-sts"></label>
 <select id="WMESTSState" class="form-control" style="margin: 8px 0px;"></select>
 <label class="control-label" id="channel-tag-sts"></label>
-<select id="WMESTSLanguage" class="form-control" style="margin: 8px 0px;"></select>`
+<select id="WMESTSLanguage" class="form-control" style="margin: 8px 0px;"></select>
+<div class="controls-container" style="margin: 8px 0px;">
+<input type="checkbox" id="WMESTSAutoCountry" />
+<label for="WMESTSAutoCountry" id="auto-country-tag-sts" style="white-space: normal;"></label>
+</div>`
 
 // Icons in Constants
 /** `CSS` `opacity` property for some icons. Used in {@link DOWNLOCK_ICON} | {@link RE_LOCK_ICON} | {@link CLOSURE_ICON} | {@link OPEN_ICON}| {@link VALIDATION_ICON} @constant*/
@@ -461,6 +466,110 @@ function getCity(CityId) {
 }
 
 /**
+ * Gets the country code (ISO `abbr`, e.g. `BE`) of a City ID, falling back on the top country of the map.
+ * @param {number} CityId `City ID` or `0`
+ * @returns {string} Upper case country code or empty string when unknown.
+ */
+function getCountryAbbr(CityId) {
+    let abbr;
+    try {
+        if (CityId > 0) {
+            const countryId = wmeSDK_STS.DataModel.Cities.getById({cityId: CityId})?.countryId;
+            abbr = wmeSDK_STS.DataModel.Countries.getById({countryId: countryId})?.abbr;
+        }
+        if (!abbr) {
+            abbr = wmeSDK_STS.DataModel.Countries.getTopCountry()?.abbr;
+        }
+    } catch (e) {
+        log(e);
+    }
+    return abbr ? String(abbr).toUpperCase() : "";
+}
+
+/**
+ * Translates a WME country code into the key used by `countryDB`.
+ * @param {string} abbr WME country code (`US`, `BE`...)
+ * @returns {?string} `countryDB` key, or `null` if the country has no configuration.
+ */
+function countryAbbrToDbKey(abbr) {
+    if (!abbr) {
+        return null;
+    }
+    const key = abbr === "US" ? "USA" : abbr;
+    return (key in countryDB && key !== "DEV" && key !== "default") ? key : null;
+}
+
+/** Remembers the destination chosen for the currently configured country, used by the automatic country switch. */
+function rememberServerForCountry() {
+    const country = localStorage.getItem('WMESTSCountry');
+    const server = localStorage.getItem('WMESTSServer');
+    if (!country || !server || !server.startsWith(country)) {
+        return;
+    }
+    let map = {};
+    try {
+        map = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}") || {};
+    } catch (e) {
+        map = {};
+    }
+    map[country] = server;
+    localStorage.setItem('WMESTSServerByCountry', JSON.stringify(map));
+}
+
+/**
+ * Finds the destination (`serverDB` key) to use for a country: the last one the user used for it, or the only one available.
+ * @param {string} countryKey `countryDB` key
+ * @returns {?string}
+ */
+function resolveServerForCountry(countryKey) {
+    try {
+        const remembered = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}")?.[countryKey];
+        if (remembered && serverDB[remembered]) {
+            return remembered;
+        }
+    } catch (e) {
+        log(e);
+    }
+    const candidates = Object.keys(serverDB).filter(k => /^[A-Z]+/.test(k) && k.replace(/[a-z_].*$/, '') === countryKey);
+    return candidates.length === 1 ? candidates[0] : null;
+}
+
+/**
+ * Compares the country of the request with the country configured in the settings (issues #33 and #165).
+ * Either switches to the destination of the detected country (option enabled), or asks for confirmation.
+ * @param {string} abbr WME country code of the request location
+ * @returns {boolean} `true` to go on with the sending, `false` to cancel it.
+ */
+function checkCountryMismatch(abbr) {
+    const detected = countryAbbrToDbKey(abbr);
+    const configured = localStorage.getItem('WMESTSCountry');
+    if (!detected || !configured || detected === configured) {
+        return true;
+    }
+    const fr = (I18n?.locale || "").startsWith("fr");
+    const detectedName = countryDB[detected].name;
+    const configuredName = countryDB[configured]?.name ?? configured;
+    if (localStorage.getItem('WMESTSAutoCountry') === "true") {
+        const server = resolveServerForCountry(detected);
+        if (server) {
+            localStorage.setItem('WMESTSCountry', detected);
+            localStorage.setItem('WMESTSState', server.replace(/_[a-z]+$/, ''));
+            localStorage.setItem('WMESTSServer', server);
+            const selector = /**@type {?HTMLSelectElement}*/(document.getElementById("WMESTSCountry"));
+            if (selector) {
+                selector.value = detected;
+                UpdateStates();
+            }
+            WazeWrap.Alerts.info(SCRIPT_NAME, fr ? `Destination changée automatiquement : ${detectedName}` : `Destination automatically switched to ${detectedName}`);
+            return true;
+        }
+    }
+    return confirm(fr
+        ? `Cette demande se situe en ${detectedName} mais la destination configurée est ${configuredName}.\n\nOK : envoyer vers ${configuredName}\nAnnuler : ne rien envoyer (changez le pays dans les paramètres)`
+        : `This request is located in ${detectedName} but the configured destination is ${configuredName}.\n\nOK: send to ${configuredName} anyway\nCancel: do not send (change the country in the settings)`);
+}
+
+/**
  * Get Country name from City ID.  
  * Till version `2024.10.20.01` being called from {@link getPermalinkCleaned()}
  * @param {number} CityId `City ID` or `0`
@@ -541,6 +650,7 @@ function construct(iconAction) {
     /**@type {number} */
     let shouldBeLockedAt = answers[7];
     const stateName = answers[8];
+    const countryAbbr = answers[9];
     /**@type {?string} */
     let details = "";
     let telegramDetails = "";
@@ -685,6 +795,9 @@ function construct(iconAction) {
         separatorState = ", "
     }
     log("Country : " + countryName);
+    if (!abort && !checkCountryMismatch(countryAbbr)) {
+        abort = true;
+    }
     const urlRegex = /(https?:\/\/[^\s]+)/g;
     details = details.replace(urlRegex, function(url) {
         return escape(url);//TODO:Replace deprecated escape()
@@ -1021,7 +1134,17 @@ function LoadTab(){
     let WMESTSLanguage = document.querySelector('#WMESTSLanguage');
     WMESTSLanguage.addEventListener('change', function() {
         localStorage.setItem('WMESTSServer', this.value);
+        rememberServerForCountry();
     });
+    const autoCountry = /**@type {HTMLInputElement}*/(document.getElementById("WMESTSAutoCountry"));
+    document.getElementById("auto-country-tag-sts").innerText = (I18n?.locale || "").startsWith("fr")
+        ? "Changer automatiquement la destination selon le pays de la demande"
+        : "Automatically switch the destination to the country of the request";
+    autoCountry.checked = localStorage.getItem('WMESTSAutoCountry') === "true";
+    autoCountry.addEventListener('change', function() {
+        localStorage.setItem('WMESTSAutoCountry', String(this.checked));
+    });
+    rememberServerForCountry();
     UpdateStates();
     return;
 }
@@ -1058,6 +1181,8 @@ function getPermalinkCleaned(iconaction) {
     let cityName = "";
     /**@type {string}*/
     let countryName = "";
+    /**@type {string}*/
+    let countryAbbr = "";
     /**@type {string|boolean}*/
     let stateName = "";
     let selectedIndex = "";
@@ -1127,6 +1252,7 @@ function getPermalinkCleaned(iconaction) {
                 cityName = "";
             }
             countryName = getCountry(cityId);
+            countryAbbr = getCountryAbbr(cityId);
             stateName = getState(cityId);
             log("State Name : " + stateName);
             if (stateName === false) {
@@ -1152,10 +1278,12 @@ function getPermalinkCleaned(iconaction) {
         cityName = location.cityName;
         stateName = location.stateName;
         countryName = location.countryName;
+        countryAbbr = location.countryAbbr;
         count++;
     }else if (["BadUR", "SolvedUR"].includes(iconaction)) {
         cityName = wmeSDK_STS.DataModel.Cities.getTopCity()?.name
         countryName = wmeSDK_STS.DataModel.Countries.getTopCountry()?.name
+        countryAbbr = getCountryAbbr(0)
         stateName = wmeSDK_STS.DataModel.States.getTopState()?.name
         featureTypeName = translationsInfo[47][0]
     }
@@ -1174,7 +1302,7 @@ function getPermalinkCleaned(iconaction) {
     requiredRank = (requiredRank + 1);
 
     // Return built array containing all parameters
-    return [PL, type, count, featureType, requiredRank, cityName, countryName, shouldBeLockedAt, stateName];
+    return [PL, type, count, featureType, requiredRank, cityName, countryName, shouldBeLockedAt, stateName, countryAbbr];
 }
 
 /**
@@ -1516,13 +1644,15 @@ function getLocationBySegmentID(segmentID) {
     let cityName = "";
     let stateName = "";
     let countryName = "";
+    let countryAbbr = "";
     let segmentAddress = wmeSDK_STS.DataModel.Segments.getAddress({segmentId : segmentID});
     if ((segmentAddress) && (!segmentAddress.isEmpty)) {
         cityName = (!segmentAddress.city.isEmpty) ? segmentAddress.city.name : "";
         stateName = (!segmentAddress.state.isEmpty) ? segmentAddress.state.name : "";
         countryName = (!segmentAddress.country.isEmpty) ? segmentAddress.country.name : "";
+        countryAbbr = (!segmentAddress.country.isEmpty) ? (segmentAddress.country.abbr ?? "") : "";
     }
-    return {cityName, stateName, countryName};
+    return {cityName, stateName, countryName, countryAbbr};
 }
 log("Load")
 // Script starts here... Inits SDK and Checks for WME Readiness (happens only once when the wme-initialized, wme-logged-in, and wme-map-data-loaded had been dispatched).
