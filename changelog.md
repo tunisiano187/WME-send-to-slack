@@ -10,6 +10,10 @@ Toutes les versions et modifications du script WME Send to Slack.
 
 Adding Yemen
 
+## [2026.12.08.01] - 2026-12-08
+
+New: the country of the request is now compared with the configured country (warning before sending), with an optional automatic switch of the destination. Fixes #33 and #165.
+
 ## [2026.08.13.01] - 2026-08-13
 
 Update webhook for South Africa

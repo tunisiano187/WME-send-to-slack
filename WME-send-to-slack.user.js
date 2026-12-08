@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.12.08.01
+// @version         2026.12.08.02
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
@@ -69,7 +69,8 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2024.11.23.01': '<br />*JSDoc Implemented.<br />*Fixes some error noticed by //@ts-check<br />*Fixing missing validation icon on startup with suggestion panel open<br />*WME SDK Added🥳🎉🎈<br />*Fixes to satisfy checks<br />*Final Fix for AutoLock<br />*Add some icon titles with translations<br />*Some Error messages were added.<br />*AutoLock enchacements..<br />*Adding Update Requests(UR) icons and actions🎈🥳',
     '2024.11.27.01': 'Fixed missing update request icons (breaking change in WME v2.261)',
     '2026.08.13.01': 'Update webhook for South Africa',
-    '2026.12.08.01': 'New: the country of the request is now compared with the configured country (warning before sending), with an optional automatic switch of the destination. Fixes #33 and #165.'
+    '2026.12.08.01': 'New: the country of the request is now compared with the configured country (warning before sending), with an optional automatic switch of the destination. Fixes #33 and #165.',
+    '2026.12.08.02': 'Country check: also compares the state (e.g. German Länder), the automatic option now configures the destination from the map when the settings are empty, and the settings tab no longer fails when it loads late.'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
@@ -517,49 +518,127 @@ function rememberServerForCountry() {
 }
 
 /**
- * Finds the destination (`serverDB` key) to use for a country: the last one the user used for it, or the only one available.
+ * Normalizes a name for comparison (case and accents ignored).
+ * @param {string} name
+ * @returns {string}
+ */
+function normalizeName(name) {
+    return String(name ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+/**
+ * Finds the `stateDB` key of a country matching a WME state name.
  * @param {string} countryKey `countryDB` key
+ * @param {string} stateName WME state name
  * @returns {?string}
  */
-function resolveServerForCountry(countryKey) {
+function matchStateKey(countryKey, stateName) {
+    const states = stateDB[countryKey];
+    const wanted = normalizeName(stateName);
+    if (!states || !wanted) {
+        return null;
+    }
+    return Object.keys(states).find(k => {
+        const n = normalizeName(states[k]);
+        return n === wanted || n.includes(wanted) || wanted.includes(n);
+    }) ?? null;
+}
+
+/**
+ * Finds the destination (`serverDB` key) to use for a country: the state matching the WME state name when the country has states
+ * (e.g. the German Länder), then the last destination the user used for it, or the only one available.
+ * @param {string} countryKey `countryDB` key
+ * @param {string} [stateName] WME state name of the request
+ * @returns {?string}
+ */
+function resolveServerForCountry(countryKey, stateName = "") {
+    let remembered = null;
     try {
-        const remembered = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}")?.[countryKey];
-        if (remembered && serverDB[remembered]) {
-            return remembered;
-        }
+        remembered = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}")?.[countryKey] ?? null;
     } catch (e) {
         log(e);
     }
-    const candidates = Object.keys(serverDB).filter(k => /^[A-Z]+/.test(k) && k.replace(/[a-z_].*$/, '') === countryKey);
-    return candidates.length === 1 ? candidates[0] : null;
+    const serverKeys = Object.keys(serverDB).filter(k => k !== "DEVns_en");
+    const pick = (/**@type {string[]}*/ candidates) => {
+        if (remembered && candidates.includes(remembered)) {
+            return remembered;
+        }
+        return candidates.length === 1 ? candidates[0] : null;
+    };
+    const states = stateDB[countryKey];
+    if (states) {
+        const stateKey = matchStateKey(countryKey, stateName);
+        if (stateKey === null) {
+            return remembered && serverDB[remembered] ? remembered : null;
+        }
+        return pick(serverKeys.filter(k => k.startsWith(countryKey + stateKey + "_")));
+    }
+    return pick(serverKeys.filter(k => k.startsWith(countryKey + "ns_")));
+}
+
+/**
+ * Applies a destination (`serverDB` key) to the settings and refreshes the settings tab.
+ * @param {string} countryKey `countryDB` key
+ * @param {string} server `serverDB` key
+ */
+function applyDestination(countryKey, server) {
+    localStorage.setItem('WMESTSCountry', countryKey);
+    localStorage.setItem('WMESTSState', server.replace(/_[a-z]+$/, ''));
+    localStorage.setItem('WMESTSServer', server);
+    const selector = /**@type {?HTMLSelectElement}*/(document.getElementById("WMESTSCountry"));
+    if (selector) {
+        selector.value = countryKey;
+        UpdateStates();
+    }
+}
+
+/**
+ * When the automatic option is on and the settings are missing, configures the destination from the location of the map.
+ * @returns {boolean} `true` when the settings are now complete.
+ */
+function autoConfigureFromMap() {
+    if (localStorage.getItem('WMESTSAutoCountry') !== "true") {
+        return false;
+    }
+    const countryKey = countryAbbrToDbKey(getCountryAbbr(0));
+    if (!countryKey) {
+        return false;
+    }
+    const server = resolveServerForCountry(countryKey, wmeSDK_STS.DataModel.States.getTopState()?.name ?? "");
+    if (!server) {
+        return false;
+    }
+    applyDestination(countryKey, server);
+    return true;
 }
 
 /**
  * Compares the country of the request with the country configured in the settings (issues #33 and #165).
  * Either switches to the destination of the detected country (option enabled), or asks for confirmation.
  * @param {string} abbr WME country code of the request location
+ * @param {string} [stateName] WME state name of the request location
  * @returns {boolean} `true` to go on with the sending, `false` to cancel it.
  */
-function checkCountryMismatch(abbr) {
+function checkCountryMismatch(abbr, stateName = "") {
     const detected = countryAbbrToDbKey(abbr);
     const configured = localStorage.getItem('WMESTSCountry');
-    if (!detected || !configured || detected === configured) {
+    if (!detected || !configured) {
+        return true;
+    }
+    const detectedState = detected === configured ? matchStateKey(detected, stateName) : null;
+    const sameDestination = detected === configured
+        && (detectedState === null || localStorage.getItem('WMESTSState') === detected + detectedState);
+    if (sameDestination) {
         return true;
     }
     const fr = (window.I18n?.locale || "").startsWith("fr");
-    const detectedName = countryDB[detected].name;
-    const configuredName = countryDB[configured]?.name ?? configured;
+    const detectedName = countryDB[detected].name + (detectedState ? ` (${stateDB[detected][detectedState]})` : "");
+    const configuredState = stateDB[configured]?.[(localStorage.getItem('WMESTSState') ?? "").slice(configured.length)];
+    const configuredName = (countryDB[configured]?.name ?? configured) + (configuredState ? ` (${configuredState})` : "");
     if (localStorage.getItem('WMESTSAutoCountry') === "true") {
-        const server = resolveServerForCountry(detected);
+        const server = resolveServerForCountry(detected, stateName);
         if (server) {
-            localStorage.setItem('WMESTSCountry', detected);
-            localStorage.setItem('WMESTSState', server.replace(/_[a-z]+$/, ''));
-            localStorage.setItem('WMESTSServer', server);
-            const selector = /**@type {?HTMLSelectElement}*/(document.getElementById("WMESTSCountry"));
-            if (selector) {
-                selector.value = detected;
-                UpdateStates();
-            }
+            applyDestination(detected, server);
             WazeWrap.Alerts.info(SCRIPT_NAME, fr ? `Destination changée automatiquement : ${detectedName}` : `Destination automatically switched to ${detectedName}`);
             return true;
         }
@@ -795,7 +874,7 @@ function construct(iconAction) {
         separatorState = ", "
     }
     log("Country : " + countryName);
-    if (!abort && !checkCountryMismatch(countryAbbr)) {
+    if (!abort && !checkCountryMismatch(countryAbbr, typeof stateName === "string" ? stateName : "")) {
         abort = true;
     }
     const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -1136,14 +1215,17 @@ function LoadTab(){
         localStorage.setItem('WMESTSServer', this.value);
         rememberServerForCountry();
     });
-    const autoCountry = /**@type {HTMLInputElement}*/(document.getElementById("WMESTSAutoCountry"));
-    document.getElementById("auto-country-tag-sts").innerText = (window.I18n?.locale || "").startsWith("fr")
-        ? "Changer automatiquement la destination selon le pays de la demande"
-        : "Automatically switch the destination to the country of the request";
-    autoCountry.checked = localStorage.getItem('WMESTSAutoCountry') === "true";
-    autoCountry.addEventListener('change', function() {
-        localStorage.setItem('WMESTSAutoCountry', String(this.checked));
-    });
+    const autoCountry = /**@type {?HTMLInputElement}*/(document.getElementById("WMESTSAutoCountry"));
+    const autoCountryLabel = document.getElementById("auto-country-tag-sts");
+    if (autoCountry && autoCountryLabel) {
+        autoCountryLabel.innerText = (window.I18n?.locale || "").startsWith("fr")
+            ? "Changer automatiquement la destination selon le pays de la demande"
+            : "Automatically switch the destination to the country of the request";
+        autoCountry.checked = localStorage.getItem('WMESTSAutoCountry') === "true";
+        autoCountry.addEventListener('change', function() {
+            localStorage.setItem('WMESTSAutoCountry', String(this.checked));
+        });
+    }
     rememberServerForCountry();
     UpdateStates();
     return;
@@ -1526,7 +1608,8 @@ function iconActionHandler(e) {
     let target = e.target;
     let iconAction = /**@type {Element}*/(target).getAttribute("class");
     log("click on " + iconAction);
-    if (checkNeededParams()) {
+    const settingsReady = ['WMESTSCountry', 'WMESTSState', 'WMESTSServer'].every(k => k in localStorage) || autoConfigureFromMap();
+    if (settingsReady && checkNeededParams()) {
         log("Params set sent=" + sent);
         if (sent >= 1) {
             log("already sent");
