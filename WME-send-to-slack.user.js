@@ -546,7 +546,7 @@ function checkCountryMismatch(abbr) {
     if (!detected || !configured || detected === configured) {
         return true;
     }
-    const fr = (I18n?.locale || "").startsWith("fr");
+    const fr = (window.I18n?.locale || "").startsWith("fr");
     const detectedName = countryDB[detected].name;
     const configuredName = countryDB[configured]?.name ?? configured;
     if (localStorage.getItem('WMESTSAutoCountry') === "true") {
@@ -1137,7 +1137,7 @@ function LoadTab(){
         rememberServerForCountry();
     });
     const autoCountry = /**@type {HTMLInputElement}*/(document.getElementById("WMESTSAutoCountry"));
-    document.getElementById("auto-country-tag-sts").innerText = (I18n?.locale || "").startsWith("fr")
+    document.getElementById("auto-country-tag-sts").innerText = (window.I18n?.locale || "").startsWith("fr")
         ? "Changer automatiquement la destination selon le pays de la demande"
         : "Automatically switch the destination to the country of the request";
     autoCountry.checked = localStorage.getItem('WMESTSAutoCountry') === "true";
