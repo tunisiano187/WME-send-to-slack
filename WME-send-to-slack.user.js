@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.11.30.01
+// @version         2026.12.14.01
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor?.*$/
@@ -71,7 +71,7 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2024.11.27.01': 'Fixed missing update request icons (breaking change in WME v2.261)',
     '2026.02.09.01': 'Restored compatibility with WME v2.336. Fixed missing alerts. Fixed missing update request icons. Added request icons for all issues',
     '2026.08.13.01': 'Update webhook for South Africa',
-    '2026.11.30.01': 'Migrated use of W.* and OpenLayers to WME SDK. Fixed issue with determining the correct country and state in border regions.'
+    '2026.12.14.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, improved issue panel detection/performance, and fixed button click handling.'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
