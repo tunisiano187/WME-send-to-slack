@@ -223,11 +223,6 @@ async function init() {
         log("WazeWrap used for alerts it's still loading so we'll wait");
         return;
     }
-    // Since Dec 17, 2025 the initialization of toastr is broken
-    // as a workaround toastr is loaded from cdn.jsdelivr.net until WazeWrap.lib.js is fixed
-    if (typeof wazedevtoastr === 'undefined') {
-        await initializeToastrFromHere();
-    }
     //
     (!GM_info.scriptWillUpdate || !GM_info.script.options.check_for_updates) ? WazeWrap.Alerts.error(SCRIPT_NAME, 'Check your Tampermonkey settings... Unable to check for script updates'):undefined
     //Settings Tab
@@ -2049,93 +2044,6 @@ try{
     alert(`${SCRIPT_NAME}: ULTRA FATAL ERROR`)
     throw new Error(`${SCRIPT_NAME}: ULTRA FATAL ERROR - WINDOW SDK_INITIALIZED IT'S NOT DEFINED.`)
 }
-
-// From WazeWrapLib.js with commit from JS55CT
-    async function initializeToastrFromHere() {
-        let toastrSettings = {};
-        try {
-            function loadSettings() {
-                var loadedSettings = $.parseJSON(localStorage.getItem("WWToastr"));
-                var defaultSettings = {
-                    historyLeftLoc: 35,
-                    historyTopLoc: 40
-                };
-                toastrSettings = $.extend({}, defaultSettings, loadedSettings)
-            }
-
-            function saveSettings() {
-                if (localStorage) {
-                    var localsettings = {
-                        historyLeftLoc: toastrSettings.historyLeftLoc,
-                        historyTopLoc: toastrSettings.historyTopLoc
-                    };
-
-                    localStorage.setItem("WWToastr", JSON.stringify(localsettings));
-                }
-            }
-            loadSettings();
-            $('head').append(
-                $('<link/>', {
-                    rel: 'stylesheet',
-                    type: 'text/css',
-                    href: 'https://cdn.jsdelivr.net/gh/WazeDev/toastr@master/build/toastr.min.css'
-                }),
-                $('<style type="text/css">.toast-container-wazedev > div {opacity: 0.95;} .toast-top-center-wide {top: 32px;}</style>')
-            );
-
-            await $.getScript('https://cdn.jsdelivr.net/gh/WazeDev/toastr@master/build/toastr.min.js');
-		wazedevtoastr.options = {
-		    target: '#map',
-		    timeOut: 6000,
-		    positionClass: 'toast-top-center-wide',
-		    closeOnHover: false,
-		    closeDuration: 0,
-		    showDuration: 0,
-		    closeButton: true,
-		    progressBar: true
-		};
-
-            if ($('.WWAlertsHistory').length > 0)
-                return;
-            var $sectionToastr = $("<div>", { style: "padding:8px 16px", id: "wmeWWScriptUpdates" });
-            $sectionToastr.html([
-                '<div class="WWAlertsHistory" title="Script Alert History"><i class="fa fa-exclamation-triangle fa-lg"></i><div id="WWAlertsHistory-list"><div id="toast-container-history" class="toast-container-wazedev"></div></div></div>'
-            ].join(' '));
-            $("#WazeMap").append($sectionToastr.html());
-
-            $('.WWAlertsHistory').css('left', `${toastrSettings.historyLeftLoc}px`);
-            $('.WWAlertsHistory').css('top', `${toastrSettings.historyTopLoc}px`);
-
-            try {
-                await $.getScript("https://greasyfork.org/scripts/454988-jqueryui-custom-build/code/jQueryUI%20custom%20build.js");
-            }
-            catch (err) {
-                console.log("Could not load jQuery UI " + err);
-            }
-
-            if ($.ui) {
-                $('.WWAlertsHistory').draggable({
-                    stop: function () {
-                        let windowWidth = $('#map').width();
-                        let panelWidth = $('#WWAlertsHistory-list').width();
-                        let historyLoc = $('.WWAlertsHistory').position().left;
-                        if ((panelWidth + historyLoc) > windowWidth) {
-                            $('#WWAlertsHistory-list').css('left', Math.abs(windowWidth - (historyLoc + $('.WWAlertsHistory').width()) - panelWidth) * -1);
-                        }
-                        else
-                            $('#WWAlertsHistory-list').css('left', 'auto');
-
-                        toastrSettings.historyLeftLoc = $('.WWAlertsHistory').position().left;
-                        toastrSettings.historyTopLoc = $('.WWAlertsHistory').position().top;
-                        saveSettings();
-                    }
-                });
-            }
-        }
-        catch (err) {
-            console.log(err);
-        }
-    }
 
 /**
  * Converts a trimmed HTML string into a single DOM element.
