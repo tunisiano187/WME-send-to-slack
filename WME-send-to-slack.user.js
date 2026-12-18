@@ -1468,13 +1468,6 @@ async function getPermalinkCleaned(iconaction) {
         selectedIndex = selectedFeature.id;
         cityId = await getCityId(selectedFeature, selectedFeatureType);
 
-        // Prefer the resolved feature's geometry over the viewport center,
-        // because clicking an on-screen issue marker does not re-center the map.
-        const featureCoords = getFeatureCoordinates(selectedFeature);
-        if (featureCoords) {
-            [lon, lat] = featureCoords;
-        }
-
         if (typeof selectedFeature.lockRank === 'number' && selectedFeature.lockRank > requiredRank) {
             requiredRank = selectedFeature.lockRank;
         }
