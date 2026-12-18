@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.12.14.01
+// @version         2026.12.18.01
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor?.*$/
@@ -71,7 +71,7 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2024.11.27.01': 'Fixed missing update request icons (breaking change in WME v2.261)',
     '2026.02.09.01': 'Restored compatibility with WME v2.336. Fixed missing alerts. Fixed missing update request icons. Added request icons for all issues',
     '2026.08.13.01': 'Update webhook for South Africa',
-    '2026.12.14.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, improved issue panel detection/performance, and fixed button click handling.'
+    '2026.12.18.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
@@ -181,6 +181,18 @@ const EDITOR_ICONS = Object.freeze({
  *     handleTooltip: string,
  *     card: string,
  *   }>,
+ *   closures: Readonly<{
+ *     target: string,
+ *     container: string,
+ *     closureIcon: string,
+ *     openIcon: string,
+ *   }>,
+ *   lockEdit: Readonly<{
+ *     target: string,
+ *     container: string,
+ *     lockIcon: string,
+ *     downlockIcon: string,
+ *   }>,
  * }>}
  */
 const DOM_SELECTORS = Object.freeze({
@@ -201,6 +213,18 @@ const DOM_SELECTORS = Object.freeze({
         handleTooltip: 'div[class*="handle--"] wz-basic-tooltip',
         card: 'wz-card[class*="panel--"]',
     }),
+    closures: Object.freeze({
+        target: '[class*="closuresList"]',
+        container: '#WMESTSclosures',
+        closureIcon: '.Closure',
+        openIcon: '.Open',
+    }),
+    lockEdit: Object.freeze({
+        target: '[class*="lock-edit-view"]',
+        container: '#WMESTSlock',
+        lockIcon: '.Lock',
+        downlockIcon: '.Downlock',
+    })
 });
 
 /**
@@ -368,18 +392,19 @@ function makeHTTPRequest(type, url) {
  * Makes click into the requested level for `Lock/Unlock` purposes which will be the {@link wmeStsTo Requested Level}
  * @param {number} [times=1] Times this function has been called. Shall not be used when calling this f(x).
  */
-function autoLockClick (times){
+function autoLockClick (times) {
     times ??= 1 // Starting counter
-    if(document.getElementById('lockRank-0') === null && times <= 10) {
-        if (times === 10 || document.querySelector('.lock-edit-view > wz-rich-tooltip:nth-child(2) > wz-tooltip:nth-child(1) > wz-tooltip-source:nth-child(1) > wz-tooltip-target:nth-child(1) > wz-checkable-chip:nth-child(1)').hasAttribute("disabled")) {
+    if (document.getElementById('lockRank-0') === null && times <= 10) {
+        if (times === 10 || document.querySelector(`${DOM_SELECTORS.lockEdit.view} > wz-rich-tooltip:nth-child(2) > wz-tooltip:nth-child(1) > wz-tooltip-source:nth-child(1) > wz-tooltip-target:nth-child(1) > wz-checkable-chip:nth-child(1)`)
+        ?.hasAttribute('disabled')) {
             WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permissions or Unable to Load Tab.")
             return;
         }
-        times++
+        times++;
         setTimeout(autoLockClick, 800, times);
         log("Unable to get Lock Ranks or Tab is still loading so we'll wait");
         return;
-    }else {
+    } else {
        let levelTo = String(wmeStsTo-1);
        /**@type {string} JQuery selector for clicking the desired level.*/
        let wmeLockLvl
@@ -1301,8 +1326,8 @@ async function getPermalinkCleaned(iconaction) {
     
     let count = 0;
     /**@type {string|string[]} */
-    let featureType = "venue";
-    let featureTypeName = translationsInfo[23][0]; //"venue"
+    let featureType = "";
+    let featureTypeName = "";
     let selectedIndex = "";
     let selectionType = "";
     let requiredRank = 0;
@@ -1442,13 +1467,6 @@ async function getPermalinkCleaned(iconaction) {
 
         selectedIndex = selectedFeature.id;
         cityId = await getCityId(selectedFeature, selectedFeatureType);
-
-        // Prefer the resolved feature's geometry over the viewport center,
-        // because clicking an on-screen issue marker does not re-center the map.
-        const featureCoords = getFeatureCoordinates(selectedFeature);
-        if (featureCoords) {
-            [lon, lat] = featureCoords;
-        }
 
         if (typeof selectedFeature.lockRank === 'number' && selectedFeature.lockRank > requiredRank) {
             requiredRank = selectedFeature.lockRank;
@@ -1626,39 +1644,47 @@ function sendToDiscord(params, first, fallback) {
           }
       })
 };
+
 /**
- * Appends the {@link DOWNLOCK_ICON} and {@link RE_LOCK_ICON} directly after the `.lock-edit-view` element.
+ * Inserts the {@link DOWNLOCK_ICON} and {@link RE_LOCK_ICON} container directly after
+ * the WME lock edit view element defined in {@link DOM_SELECTORS.lockEdit}.
  *
  * @returns {void}
  */
 function addLockIcons() {
-    const target = document.querySelector('.lock-edit-view');
+    const selectors = DOM_SELECTORS.lockEdit;
+    const target = document.querySelector(selectors.target);
 
-    // Abort early if the target DOM element does not exist
-    if (!target) {
+    // Abort early if the target does not exist or the icon container is already placed after it
+    if (!target || target.nextElementSibling?.matches(selectors.container)) {
         return;
     }
 
     try {
-        // Insert the icon container right after the target element
-        target.insertAdjacentHTML('afterend', `<div id="WMESTSlock">${DOWNLOCK_ICON}&nbsp;${RE_LOCK_ICON}</div>`);
+        const lockTitle = translationsInfo?.[40]?.[0];
+        const downlockTitle = translationsInfo?.[41]?.[0];
 
-        // Scope queries strictly to the newly created container
-        const container = document.getElementById('WMESTSlock');
-        if (!container) {
-            throw new Error('Failed to retrieve the newly inserted #WMESTSlock container.');
+        if (!lockTitle || !downlockTitle) {
+            throw new Error('Missing lock icon translations in translationsInfo.');
         }
 
-        // Set localized tooltips (will throw an error if translationsInfo is missing or incomplete)
-        container.querySelectorAll('.Lock').forEach(el => {
-            el.title = translationsInfo[40][0];
+        // Build container in memory first so errors never leave partial DOM behind
+        const container = document.createElement('div');
+        container.id = selectors.container.replace(/^#/, '');
+        container.innerHTML = `${DOWNLOCK_ICON}&nbsp;${RE_LOCK_ICON}`;
+
+        container.querySelectorAll(selectors.lockIcon).forEach((el) => {
+            el.setAttribute('title', lockTitle);
         });
 
-        container.querySelectorAll('.Downlock').forEach(el => {
-            el.title = translationsInfo[41][0];
+        container.querySelectorAll(selectors.downlockIcon).forEach((el) => {
+            el.setAttribute('title', downlockTitle);
         });
 
-        // Log success only if all previous steps completed without errors
+        // Remove any stale container elsewhere to guarantee document-wide ID uniqueness
+        document.querySelector(selectors.container)?.remove();
+        target.after(container);
+
         log('Lock icons added');
     } catch (error) {
         console.error('Error in addLockIcons:', error);
@@ -1666,44 +1692,49 @@ function addLockIcons() {
 }
 
 /**
- * Prepends the {@link CLOSURE_ICON} and {@link OPEN_ICON} directly before the `.closures-list` element.
+ * Prepends the {@link CLOSURE_ICON} and {@link OPEN_ICON} container directly before
+ * the WME closures list element defined in {@link DOM_SELECTORS.closures}.
  *
  * @returns {void}
  */
 function addClosureIcons() {
-    const target = document.querySelector('.closures-list');
+    const selectors = DOM_SELECTORS.closures;
+    const target = document.querySelector(selectors.target);
 
-    // Abort early if the target DOM element does not exist
-    if (!target) {
+    // Abort early if the target does not exist or the icon container is already placed before it
+    if (!target || target.previousElementSibling?.matches(selectors.container)) {
         return;
     }
 
     try {
-        // Insert the icon container right before the target element
-        target.insertAdjacentHTML('beforebegin', `<div id="WMESTSclosures">${CLOSURE_ICON}&nbsp;${OPEN_ICON}</div>`);
+        const closureTitle = translationsInfo?.[42]?.[0];
+        const openTitle = translationsInfo?.[43]?.[0];
 
-        // Reset height to auto
-        target.style.height = 'auto';
-        // if (wmeSDK_STS.DataModel.RoadClosures.getAll().length === 0) {
-        //     target.style.height = 'auto';
-        // }
-
-        // Scope queries strictly to the newly created container
-        const container = document.getElementById('WMESTSclosures');
-        if (!container) {
-            throw new Error('Failed to retrieve the newly inserted #WMESTSclosures container.');
+        if (!closureTitle || !openTitle) {
+            throw new Error('Missing closure icon translations in translationsInfo.');
         }
 
-        // Set localized tooltips (will throw an error if translationsInfo is missing or incomplete)
-        container.querySelectorAll('.Closure').forEach(el => {
-            el.title = translationsInfo[42][0];
+        // Build container in memory first so errors never leave partial DOM behind
+        const container = document.createElement('div');
+        container.id = selectors.container.replace(/^#/, '');
+        container.innerHTML = `${CLOSURE_ICON}&nbsp;${OPEN_ICON}`;
+
+        container.querySelectorAll(selectors.closureIcon).forEach((el) => {
+            el.setAttribute('title', closureTitle);
         });
 
-        container.querySelectorAll('.Open').forEach(el => {
-            el.title = translationsInfo[43][0];
+        container.querySelectorAll(selectors.openIcon).forEach((el) => {
+            el.setAttribute('title', openTitle);
         });
 
-        // Log success only if all previous steps completed without errors
+        // Remove any stale container elsewhere to guarantee document-wide ID uniqueness
+        document.querySelector(selectors.container)?.remove();
+        target.before(container);
+
+        if (target instanceof HTMLElement) {
+            target.style.height = 'auto';
+        }
+
         log('Closure icons added');
     } catch (error) {
         console.error('Error in addClosureIcons:', error);
