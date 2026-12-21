@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.12.18.01
+// @version         2026.12.22.01
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor?.*$/
@@ -71,7 +71,7 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2024.11.27.01': 'Fixed missing update request icons (breaking change in WME v2.261)',
     '2026.02.09.01': 'Restored compatibility with WME v2.336. Fixed missing alerts. Fixed missing update request icons. Added request icons for all issues',
     '2026.08.13.01': 'Update webhook for South Africa',
-    '2026.12.18.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)'
+    '2026.12.22.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
@@ -316,18 +316,21 @@ async function init() {
             const nodeList = mutation.addedNodes;
             nodeList.forEach(addedNode => {
                 // Only fire up if it's a node
-                if (addedNode.nodeType === Node.ELEMENT_NODE) {
-                    /** @returns `<div>` element. */
-                    const lockLevelDiv = /**@type {Element} */(addedNode).querySelector('.lock-edit-view');
-                    const closureListDiv = /**@type {Element} */(addedNode).querySelector('div.closures-list');
+                if (addedNode instanceof Element) {
+                    const lockLevelDiv = addedNode.matches(DOM_SELECTORS.lockEdit.target)
+                        ? addedNode
+                        : addedNode.querySelector(DOM_SELECTORS.lockEdit.target);
+                    const closureListDiv = addedNode.matches(DOM_SELECTORS.closures.target)
+                        ? addedNode
+                        : addedNode.querySelector(DOM_SELECTORS.closures.target);
 
                     if (lockLevelDiv) {
-                        sent=0;
+                        sent = 0;
                         addLockIcons();
                         Loadactions();
                     }
                     if (closureListDiv) {
-                        sent=0;
+                        sent = 0;
                         addClosureIcons();
                         Loadactions();
                     }
