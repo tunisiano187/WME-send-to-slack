@@ -398,7 +398,7 @@ function makeHTTPRequest(type, url) {
 function autoLockClick (times) {
     times ??= 1 // Starting counter
     if (document.getElementById('lockRank-0') === null && times <= 10) {
-        if (times === 10 || document.querySelector(`${DOM_SELECTORS.lockEdit.view} > wz-rich-tooltip:nth-child(2) > wz-tooltip:nth-child(1) > wz-tooltip-source:nth-child(1) > wz-tooltip-target:nth-child(1) > wz-checkable-chip:nth-child(1)`)
+        if (times === 10 || document.querySelector(`${DOM_SELECTORS.lockEdit.target} > wz-rich-tooltip:nth-child(2) > wz-tooltip:nth-child(1) > wz-tooltip-source:nth-child(1) > wz-tooltip-target:nth-child(1) > wz-checkable-chip:nth-child(1)`)
         ?.hasAttribute('disabled')) {
             WazeWrap.Alerts.error(SCRIPT_NAME, "AutoLock Click Failed... - Check editing permissions or Unable to Load Tab.")
             return;
