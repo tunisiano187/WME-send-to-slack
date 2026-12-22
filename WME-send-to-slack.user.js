@@ -1329,8 +1329,8 @@ async function getPermalinkCleaned(iconaction) {
     
     let count = 0;
     /**@type {string|string[]} */
-    let featureType = "";
-    let featureTypeName = "";
+    let featureType = "unknown";
+    let featureTypeName = "unknown";
     let selectedIndex = "";
     let selectionType = "";
     let requiredRank = 0;
