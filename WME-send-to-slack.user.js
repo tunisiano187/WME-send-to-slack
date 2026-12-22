@@ -7,7 +7,7 @@
 // @version         2026.12.22.01
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
-// @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor?.*$/
+// @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
 // @exclude         https://www.waze.com/user/*editor/*
 // @exclude         https://www.waze.com/*/user/*editor/*
 // @exclude         https://www.waze.com/editor/sdk/*
@@ -259,19 +259,30 @@ async function init() {
         WazeWrap.Alerts.error(SCRIPT_NAME, "Unable to load the SideBar Tab...")
         log("Unable to load the SideBar Tab...")
     }
-    try {
+try {
         // Wait until translations are fully loaded before initializing UI elements
         await localization();
+    } catch (error) {
+        console.error(`${SCRIPT_NAME}: Failed to load translations:`, error);
+        return;
+    }
 
+    try {
+        LoadTab();
+    } catch (error) {
+        console.error(`${SCRIPT_NAME}: Failed to initialize sidebar tab:`, error);
+    }
+
+    try {
         const urlParams = new URLSearchParams(window.location.search);
         let sdkSelection = null;
 
         try {
             sdkSelection = await wmeSDK_STS.Editing.getSelection();
-        } catch {
-            // Ignore unsupported selection types during startup
+        } catch (error) {
+            // getSelection() throws WMEError for unsupported object types (e.g., googlePlace)
+            log(`Unable to read initial SDK selection: ${error?.message ?? error}`);
         }
-
         const hasSegmentSelection =
             urlParams.has('segments') ||
             (sdkSelection?.objectType === 'segment' && sdkSelection.ids.length > 0);
@@ -293,16 +304,14 @@ async function init() {
         }
 
         if (hasEditSuggestion) {
-            await addMapSuggestionIcons();
+            await addPanelIcons();
         }
 
         if (hasSegmentSelection || hasVenueSelection || hasEditSuggestion) {
             Loadactions();
         }
-
-        LoadTab();
     } catch (error) {
-        console.error(`${SCRIPT_NAME}: Failed to load translations:`, error);
+        console.error(`${SCRIPT_NAME}: Failed to initialize startup selection UI:`, error);
     }
 
     wmeStsTo !== null ? autoLockClick():undefined; //Check if it's a PL open
@@ -1311,7 +1320,6 @@ async function getPermalinkCleaned(iconaction) {
         bigJunction:           { param: "&bigJunctions=",           featureType: "JB",                nameIndex: 25 },
         mapComment:            { param: "&mapComments=",            featureType: "map comment",       nameIndex: 26 },
         railroadCrossing:      { param: "&railroadCrossings=",      featureType: "Railroad Crossing", nameIndex: 27 },
-        permanentHazard:       { param: "&railroadCrossings=",      featureType: "Railroad Crossing", nameIndex: 27 },
         restrictedDrivingArea: { param: "&restrictedDrivingAreas=", featureType: "Restricted Area",   nameIndex: 37 },
         segment:               { param: "&segments=",               featureType: "segment",           nameIndex: 28 }
     };
