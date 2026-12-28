@@ -248,7 +248,15 @@ async function init() {
         return;
     }
     //
-    (!GM_info.scriptWillUpdate || !GM_info.script.options.check_for_updates) ? WazeWrap.Alerts.error(SCRIPT_NAME, 'Check your Tampermonkey settings... Unable to check for script updates'):undefined
+    if (
+        typeof GM_info !== 'undefined' &&
+        (GM_info?.scriptWillUpdate === false || GM_info?.script?.options?.check_for_updates === false)
+    ) {
+        WazeWrap?.Alerts?.error?.(
+            SCRIPT_NAME,
+            'Check your Tampermonkey settings... Unable to check for script updates'
+        );
+    }
     //Settings Tab
     try {
         const { tabLabel, tabPane } = await wmeSDK_STS.Sidebar.registerScriptTab();
@@ -314,7 +322,10 @@ try {
         console.error(`${SCRIPT_NAME}: Failed to initialize startup selection UI:`, error);
     }
 
-    wmeStsTo !== null ? autoLockClick():undefined; //Check if it's a PL open
+    // Check if it's a PL open
+    if (wmeStsTo !== null) {
+        autoLockClick();
+    }
 
     /**Check for changes in the edit-panel.  
      * Waze Left Side Edit Panel used for editing `Segments` and other types of `SDK > DataModelObject`
@@ -361,7 +372,9 @@ try {
             );
             if (hasNewCard) {
                 sent = 0;
-                addPanelIcons();
+                addPanelIcons().catch((error) => {
+                    console.error(`${SCRIPT_NAME}: Failed to add panel icons:`, error);
+                });
             }
         });
         panelObserver.observe(overlayContainer, { childList: true, subtree: false });
@@ -744,18 +757,19 @@ async function construct(iconAction) {
             }
             details = prompt(translationsInfo[3][0] + " : ", String(shouldBeLockedAt));//"To level"
             telegramDetails = details;
-            if (parseInt(details) < -1 || parseInt(details) > 6 || isNaN(parseInt(details))) {//Invalid Level entered Warning...
+            const parsedDetails = Number.parseInt(details, 10);
+            if (Number.isNaN(parsedDetails) || parsedDetails < -1 || parsedDetails > 6) {//Invalid Level entered Warning...
                 log("Invalid Details, nothing sent. Kill Switch Activated.")
                 WazeWrap.Alerts.warning(SCRIPT_NAME, translationsInfo[38][0]);//Please only enter numbers between -1 and 6 for Lock/Unlock required/request level
                 abort = true;
                 log("Kill Switch Activated.")
             }
             if (details !== null) {//User not cancelled the Prompt
-                if (parseInt(details)>requiredLevel/* parseInt(requiredLevel) */) {
-                    requiredLevel = parseInt(details);
+                if (parsedDetails > requiredLevel/* parseInt(requiredLevel) */) {
+                    requiredLevel = parsedDetails;
                 }
                 if (requiredLevel === null) {
-                    requiredLevel = parseInt(details);
+                    requiredLevel = parsedDetails;
                 }
                 permalink = permalink + "&wmeststo=" + details;
                 details = translationsInfo[3][0] + " " + details; //"To level"
@@ -787,7 +801,14 @@ async function construct(iconAction) {
                 log("Editor Level checked, ask.")
                 reason = AskReason();
             }
-            (details !== null && !permalink.includes("wmeststo") && iconAction !== "Validation") ? permalink = permalink + "&wmeststo="+String(userInfo?.rank+1):undefined;
+            if (
+                details !== null &&
+                !permalink.includes("wmeststo") &&
+                iconAction !== "Validation" &&
+                Number.isFinite(userInfo?.rank)
+            ) {
+                permalink = permalink + "&wmeststo=" + String(userInfo.rank + 1);
+            }
             if (reason !== null) {
                 if (reason) {
                     telegramReason = "*" + translationsInfo[1][0] + " :* " + reason; //"Reason"
@@ -1003,15 +1024,16 @@ ${closureTelegramDetails}${telegramDetails}`;
             }
         }
     }
-    Promise.all([promise]).then(values => {
-        if (sent > 0) {
-            WazeWrap.Alerts.success(SCRIPT_NAME, translationsInfo[15][0]);//"Request Sent"
-            return;
-        } else {
-            WazeWrap.Alerts.error(SCRIPT_NAME, translationsInfo[16][0]);//'Nothing sent'
-            return;
-        }
-    });
+    try {
+        await Promise.all([promise]);
+    } catch (error) {
+        log('Error waiting for request : ' + error);
+    }
+    if (sent > 0) {
+        WazeWrap.Alerts.success(SCRIPT_NAME, translationsInfo[15][0]);//"Request Sent"
+    } else {
+        WazeWrap.Alerts.error(SCRIPT_NAME, translationsInfo[16][0]);//'Nothing sent'
+    }
 }
 
 /**Prepare the role of the icons.  
@@ -1424,7 +1446,7 @@ async function getPermalinkCleaned(iconaction) {
         }
 
         if (shouldBeLockedAt === -5) {
-            shouldBeLockedAt = NaN;
+            shouldBeLockedAt = Number.NaN;
         }
     } else {
         let selectedFeature = null;
@@ -1577,84 +1599,81 @@ function checkNeededParams() {
     return check;
 }
 /**
- * Auxiliar function to support Discord Forum channels. This sets `WMESTSChannelType` in `LocalStorage`.  
- * This actually handles all the Discord request.  
- * Till version `2024.10.20.01` being called from {@link construct()}
- * TODO:Too much
- * @param {object} params HTTP POST Parameters...
- * @param {("Text"|"Forum"|"")} first First try... TODO: Check why empty string...
- * @param {("Text"|"Forum"|"")} fallback One or another after a failure TODO: Check why empty string..
+ * Sends a Discord webhook request with automatic Text/Forum channel-type fallback.
+ * Updates `WMESTSChannelType` in `localStorage` and increments `sent` on success.
+ *
+ * @param {{ url: string, Text?: object, Forum?: object }} params - Webhook URL and channel-specific payloads.
+ * @param {'Text' | 'Forum' | ''} first - Channel type to try first.
+ * @param {'Text' | 'Forum' | ''} fallback - Fallback channel type if Discord reports a type mismatch.
+ * @returns {Promise<void>}
  */
-function sendToDiscord(params, first, fallback) {
-// Function to send request to Discord
-// auto-detecting type of channel (Forum channel or Text channel)
-    let channelType = first;
-    if (channelType == null) {
-        return null;
+async function sendToDiscord(params, first, fallback) {
+    if (!first || !params?.url || !params[first]) {
+        return;
     }
 
-    const regex = /\/slack$/i;
-    let url = new URL(params["url"].replace(regex, ""));
+    const url = new URL(params.url.replace(/\/slack$/i, ''));
     url.searchParams.set('wait', 'true');
 
-    return Promise.resolve()
-      .then(function () {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", url);
-          xhr.setRequestHeader('Content-type', 'application/json');
-          xhr.responseType = 'json';
-        const body = JSON.stringify(params[channelType]);
-        return { xhr: xhr, body: body };
-      })
-      .then(function (obj) {//function adopted from  https://stackoverflow.com/questions/30008114/how-do-i-promisify-native-xhr/47445455#47445455
-          let { xhr: x, body: b } = obj;
-          return new Promise(function (resolve, reject) {
-              x.onload = function () {
-                  if (x.status < 200 || x.status >= 300) {
-                      reject({ request: x });
-                  } else {
-                      resolve(x);
-                  }
-              };
-              x.onerror = function () {
-                  reject({ request: x });
-              };
-              x.send(b);
-          });
-      })
-      .then(function () {
-          log("Request successfully send to " + channelType + " channel");
-          localStorage.setItem('WMESTSChannelType', channelType);
-          sent++;
-      })
-      .catch(function (err) {
-          if (err.hasOwnProperty('request')) {
-              let status = err.request.status;
-              switch (status) {
-                  case 400: //Bad request
-                      switch (err.request.response.code) {
-                          case 220001: // thread_name used in text channel
-                          case 220003: // missing thread_name used in forum channel
-                              log("Request failed sending to " + channelType + " channel" + ((fallback) ? "; now trying " + fallback + " channel" : ""));
-                              return sendToDiscord(params, fallback, "");
-                              break;
-                          case undefined:
-                              log("Unsupported request - Response: " + JSON.stringify(err.request.response));
-                              localStorage.setItem('WMESTSChannelType', "");
-                              break;
-                          default:
-                              log("Unsupported request - Errorcode: " + err.request.response.code + " - Message: " + err.request.response.message);
-                              localStorage.setItem('WMESTSChannelType', "");
-                      }
-                      break;
-                  default:
-                      log("Error sending request - Errorcode: " + err.request.response.code + " - Message: " + err.request.response.message);
-              }
-          } else {
-              log("Error sending request - No reponse received");
-          }
-      })
-};
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(params[first]),
+            signal: controller.signal
+        });
+
+        if (response.ok) {
+            log(`Request successfully sent to ${first} channel`);
+            localStorage.setItem('WMESTSChannelType', first);
+            sent++;
+            return;
+        }
+
+        const rawBody = await response.text();
+        let data = null;
+        if (rawBody) {
+            try {
+                data = JSON.parse(rawBody);
+            } catch {
+                // Non-JSON error body; fall back to raw text logging below
+            }
+        }
+
+        if (response.status === 400 && (data?.code === 220001 || data?.code === 220003)) {
+            if (fallback) {
+                log(`Request failed sending to ${first} channel; now trying ${fallback} channel`);
+                await sendToDiscord(params, fallback, '');
+            } else {
+                log(`Request failed sending to ${first} channel; no fallback available`);
+            }
+            return;
+        }
+
+        if (response.status === 400) {
+            if (data?.code === undefined) {
+                log(`Unsupported request - Response: ${rawBody || response.statusText}`);
+            } else {
+                log(`Unsupported request - Errorcode: ${data.code} - Message: ${data.message}`);
+            }
+            localStorage.setItem('WMESTSChannelType', '');
+            return;
+        }
+
+        log(`Error sending request - HTTP ${response.status} - Errorcode: ${data?.code} - Message: ${data?.message ?? rawBody}`);
+    } catch (error) {
+        if (error?.name === 'AbortError') {
+            log(`Error sending request to ${first} channel - Timed out`);
+        } else {
+            log(`Error sending request - No response received: ${error}`);
+        }
+    } finally {
+        window.clearTimeout(timeoutId);
+    }
+}
 
 /**
  * Inserts the {@link DOWNLOCK_ICON} and {@link RE_LOCK_ICON} container directly after
