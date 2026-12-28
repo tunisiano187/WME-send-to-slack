@@ -10,6 +10,10 @@ Toutes les versions et modifications du script WME Send to Slack.
 
 Adding Yemen
 
+## [2026.12.28.02] - 2026-12-28
+
+New: the country and state of the request are compared with the configured destination (confirmation before sending), with an optional automatic switch of the destination (also fills empty settings from the map). Fixes #33 and #165.
+
 ## [2026.12.28.01] - 2026-12-28
 
 Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)

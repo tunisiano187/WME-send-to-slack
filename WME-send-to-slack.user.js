@@ -4,7 +4,7 @@
 // @namespace       https://wmests.bowlman.be
 // @description     Script to send Unlock/Closures/Validations requests to almost every Waze communities platform channels.
 // @description:fr  Ce script vous permettant d'envoyer vos demandes de délock/fermeture et de validation directement sur slack
-// @version         2026.12.28.02
+// @version         2026.12.28.03
 // @downloadURL     https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @updateURL       https://update.greasyfork.org/scripts/408365/WME%20Send%20to%20Slack.user.js
 // @include 	    /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor.*$/
@@ -72,7 +72,8 @@ const _WHATS_NEW_LIST = Object.freeze({ // New in this version
     '2026.02.09.01': 'Restored compatibility with WME v2.336. Fixed missing alerts. Fixed missing update request icons. Added request icons for all issues',
     '2026.08.13.01': 'Update webhook for South Africa',
     '2026.12.28.01': 'Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)',
-    '2026.12.28.02': 'New: the country and state of the request are compared with the configured destination (confirmation before sending), with an optional automatic switch of the destination (also fills empty settings from the map). Fixes #33 and #165.'
+    '2026.12.28.02': 'New: the country and state of the request are compared with the configured destination (confirmation before sending), with an optional automatic switch of the destination (also fills empty settings from the map). Fixes #33 and #165.',
+    '2026.12.28.03': 'Hardening of the remembered destinations (code analysis finding).'
 });
 // Global Vars declaration only or some critical configs (must be easy to modify so it's set here instead of a let declaration into a function)
 /** Script name retrieved from `UserScript:name` tag. Actual Script Name @type {string}. Global const WMESTS @constant*/
@@ -669,24 +670,25 @@ function countryAbbrToDbKey(abbr) {
         return null;
     }
     const key = abbr === "US" ? "USA" : abbr;
-    return (key in countryDB && key !== "DEV" && key !== "default") ? key : null;
+    return (Object.hasOwn(countryDB, key) && key !== "DEV" && key !== "default") ? key : null;
 }
 
 /** Remembers the destination chosen for the currently configured country, used by the automatic country switch. */
 function rememberServerForCountry() {
     const country = localStorage.getItem('WMESTSCountry');
     const server = localStorage.getItem('WMESTSServer');
-    if (!country || !server || !server.startsWith(country)) {
+    if (!country || !server || !Object.hasOwn(countryDB, country) || !Object.hasOwn(serverDB, server) || !server.startsWith(country)) {
         return;
     }
-    let map = {};
+    /** @type {Map<string, string>} */
+    let map = new Map();
     try {
-        map = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}") || {};
+        map = new Map(Object.entries(JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}") || {}));
     } catch (e) {
-        map = {};
+        map = new Map();
     }
-    map[country] = server;
-    localStorage.setItem('WMESTSServerByCountry', JSON.stringify(map));
+    map.set(country, server);
+    localStorage.setItem('WMESTSServerByCountry', JSON.stringify(Object.fromEntries(map)));
 }
 
 /**
@@ -726,7 +728,7 @@ function matchStateKey(countryKey, stateName) {
 function resolveServerForCountry(countryKey, stateName = "") {
     let remembered = null;
     try {
-        remembered = JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}")?.[countryKey] ?? null;
+        remembered = new Map(Object.entries(JSON.parse(localStorage.getItem('WMESTSServerByCountry') || "{}") || {})).get(countryKey) ?? null;
     } catch (e) {
         log(e);
     }
@@ -741,7 +743,7 @@ function resolveServerForCountry(countryKey, stateName = "") {
     if (states) {
         const stateKey = matchStateKey(countryKey, stateName);
         if (stateKey === null) {
-            return remembered && serverDB[remembered] ? remembered : null;
+            return remembered && Object.hasOwn(serverDB, remembered) ? remembered : null;
         }
         return pick(serverKeys.filter(k => k.startsWith(countryKey + stateKey + "_")));
     }
