@@ -10,13 +10,21 @@ Toutes les versions et modifications du script WME Send to Slack.
 
 Adding Yemen
 
+## [2026.12.28.01] - 2026-12-28
+
+Migrated to async WME SDK mode, removed remaining OpenLayers usage, fixed closure icons (broken with WME v2.385)
+
 ## [2026.12.08.01] - 2026-12-08
 
-New: the country of the request is now compared with the configured country (warning before sending), with an optional automatic switch of the destination. Fixes #33 and #165.
+2026-12-08
 
 ## [2026.08.13.01] - 2026-08-13
 
 Update webhook for South Africa
+
+## [2026.02.09.01] - 2026-02-09
+
+Restored compatibility with WME v2.336. Fixed missing alerts. Fixed missing update request icons. Added request icons for all issues
 
 ## [2024.11.27.01] - 2024-11-27
 
